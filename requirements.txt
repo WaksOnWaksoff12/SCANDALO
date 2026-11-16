@@ -1,0 +1,9 @@
+# SCANDALO – direct Python dependencies
+# Python 3.12
+#
+# Only packages imported directly by the project are listed here.
+# Their own dependencies (Flask, Dash, Plotly, ipywidgets, etc. for Open3D)
+# are resolved automatically by pip.
+
+open3d==0.20.0
+numpy==2.5.5
