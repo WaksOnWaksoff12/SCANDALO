@@ -17,8 +17,11 @@ __pycache__/
 # Jupyter
 .ipynb_checkpoints/
 
-# Processed scan outputs
-scans/processed/
+# Scan data (private source scans and generated outputs) — keep placeholders only
+scans/original/*
+!scans/original/.gitkeep
+scans/processed/*
+!scans/processed/.gitkeep
 
 # Testing / tooling caches
 .pytest_cache/
