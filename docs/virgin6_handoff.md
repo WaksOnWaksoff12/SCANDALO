@@ -1,15 +1,15 @@
 # SCANDALO — Virgin 6 Handoff
 
-**Status: implementation complete, tested, and committed locally.
-NOT pushed to `origin/main`, per explicit instruction. Awaiting the
-project owner's manual review of this report and manual inspection of
-the website before any push.**
+**Status: implementation complete, tested, manually reviewed, and
+approved. Pushed to `origin/main` at commit `83da608` (fast-forward
+`03cc597..83da608`, 8 commits, no divergence, no force-push). Local
+`main` and `origin/main` are synchronized.**
 
 **Addendum (post-review UI fix):** after the project owner's manual
 visual review of the real barracks overlay (all 3 candidates
 clustering near the scan's center from the default camera angle, two
 labels overlapping, the evidence panel too large), a focused follow-up
-UI fix was implemented and committed separately -- see section 17.
+UI fix was implemented, tested, and approved -- see section 17.
 
 ## 17. Post-review UI fix
 
@@ -53,7 +53,8 @@ gone), "All" mode still shows all three, the rejection log/notes
 collapse by default, switching scans resets the selector correctly,
 and the manual ruler/orbit/zoom/reset controls are fully unaffected.
 
-**Still not pushed to `origin/main`; Virgin 7 still not started.**
+**Approved and pushed to `origin/main` along with the rest of this
+milestone (section 15); Virgin 7 not started.**
 
 ## 1. Completed milestone
 
@@ -162,11 +163,12 @@ wrote to disk, unchanged.
 The 1 skip is the pre-existing Virgin 1 skip (an environment-dependent
 check unrelated to this milestone).
 
-**Frontend: 36 tests passed** (25 Virgin 1–5 baseline + 11 new in
+**Frontend: 42 tests passed** (25 Virgin 1–5 baseline + 11 new in Stage
+6E + 6 new in the post-review UI fix, section 17 -- all in
 `website/tests/dimensionOverlay.test.js`).
 
 **Production build:** `npm run build` succeeds — `dist/assets/index-*.js`
-583.54 kB (146.04 kB gzipped), one pre-existing Three.js chunk-size
+585.21 kB (146.51 kB gzipped), one pre-existing Three.js chunk-size
 warning (unchanged from Virgin 5, not introduced by this milestone).
 
 Every real-scan-dependent test (`TestRealBarracksIntegration`,
@@ -239,7 +241,7 @@ the command line that produced it.
   verify + detect + write).
 - Full Python regression (552 tests): ~143–150 seconds (unchanged
   order of magnitude from Virgin 5's 479).
-- Frontend Vitest suite (36 tests): under 1 second.
+- Frontend Vitest suite (42 tests): under 1 second.
 - No GPU/CUDA used anywhere in this milestone (NumPy/PCA/RANSAC only,
   consistent with CLAUDE.md's CPU-only assumption).
 
@@ -322,9 +324,9 @@ data unnecessarily); a scan whose candidate set triggers an
 endpoint-support warning or rejection (real barracks data did not
 produce one -- see section 8).
 
-**Project owner's own manual acceptance test: outstanding per explicit
-instruction** ("do not push to origin/main until I review the final
-engineering report and manually inspect the website").
+**Project owner's own manual acceptance test: completed and approved**
+(see section 17 for the follow-up UI fix the review prompted, and
+section 15 for the resulting push).
 
 ## 14. Known limitations
 
@@ -358,12 +360,18 @@ engineering report and manually inspect the website").
 
 ## 15. Git status
 
-**Committed locally on `main`, NOT pushed to `origin/main`,** per
-explicit instruction to withhold the push until the project owner
-reviews this report and manually inspects the website. Five commits
-this milestone:
+**Pushed to `origin/main` at commit
+`83da608bc4b423c0e14b2dee5295673cc0ca3d1b`.** Fetched immediately
+before and after pushing: `merge-base main origin/main` equaled
+`origin/main`'s own pre-push commit both times (a pure fast-forward,
+`03cc597..83da608`, no divergence, no force-push needed); `git status`
+reports local `main` up to date with `origin/main` post-push. Eight
+commits this milestone:
 
 ```
+83da608 docs: Add post-review UI fix addendum to Virgin 6 handoff
+0db057f Virgin 6 UI fix: candidate selector, collapsible evidence, readable labels
+ce885f1 docs: Add Virgin 6 handoff (not yet pushed, pending manual acceptance)
 17aa13f Virgin 6 Stage 6E: Website dimension-candidate overlay
 54601b5 Virgin 6 Stage 6D: Flask dimension-candidates route with staleness rejection
 68e57b7 Virgin 6 Stage 6C: cli_detect_dimensions.py
@@ -372,22 +380,23 @@ aa1144d Virgin 6 Stage 6A: Plane-pair dimension-candidate geometry engine
 03cc597 docs: Finalize Virgin 5 handoff with post-push sync status   <- Virgin 5's last commit, unchanged
 ```
 
-`git status` reports a clean working tree before this document's own
-commit (this document itself will be the sixth commit, staged but not
-finalized/pushed until acceptance, per instruction). No commit in this
-milestone touches `.venv`, commits `node_modules/`/`dist/`, contains a
-secret/credential, or modifies an original scan or previously-generated
-processed file -- the one new real-data artifact
-(`scans/processed/barracks_cloud_dimension_candidates.json`) is
+`git status` reports a clean working tree. Verified before pushing: no
+commit in this milestone touches `.venv`, commits `node_modules/`/
+`dist/`, contains a secret/credential, or modifies an original scan or
+previously-generated processed file (`git ls-files` shows nothing under
+`.venv`, `node_modules`, any `dist/`, `scans/original/`, or
+`scans/processed/` beyond the pre-existing `.gitkeep` placeholders) --
+the one new real-data artifact
+(`scans/processed/barracks_cloud_dimension_candidates.json`) stays
 gitignored like every other processed-scan output, generated locally by
-Stage 6C's CLI, not hand-edited.
+Stage 6C's CLI, not hand-edited, not tracked.
 
-**Virgin 7 has not been started**, per explicit instruction.
+**Virgin 7 has not been started.**
 
 ## 16. Proposed next milestone (not started, for discussion only)
 
-Candidates for a future Virgin 7, once this milestone is manually
-accepted:
+Candidates for a future Virgin 7, now that this milestone is accepted
+and pushed:
 - Broaden real-data rejection-path coverage with additional real scans
   (section 14, item 1), or a deliberately irregular synthetic scan.
 - A true polygon-intersection overlap check (would need a new
