@@ -15,7 +15,8 @@ arbitrary request-supplied value.
 
 from __future__ import annotations
 
-from flask import Flask, Response
+from flask import Flask, Response, jsonify
+from werkzeug.exceptions import HTTPException
 
 # Default Vite dev-server origins (see website/vite.config.js's `server.port`).
 # Additional origins can be supplied via create_app(extra_allowed_origins=...)
@@ -47,6 +48,16 @@ def create_app(extra_allowed_origins=None) -> Flask:
 
     app.register_blueprint(scans_bp)
     app.register_blueprint(measurements_bp)
+
+    @app.errorhandler(HTTPException)
+    def _json_error(error: HTTPException):
+        # This is a JSON-only API; Flask/Werkzeug's default HTML error
+        # page would otherwise be the body of every 400/404/500 response,
+        # which the frontend (api.js) would then have to scrape instead
+        # of simply reading `description`.
+        response = jsonify({"error": error.name, "description": error.description})
+        response.status_code = error.code or 500
+        return response
 
     @app.after_request
     def _apply_cors_allowlist(response: Response) -> Response:

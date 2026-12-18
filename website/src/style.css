@@ -65,6 +65,18 @@ html, body {
   display: none;
 }
 
+.measurement-label {
+  transform: translate(-50%, -140%);
+  background: rgba(255, 255, 255, 0.95);
+  color: #161616;
+  padding: 4px 9px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
 .toolbar {
   position: absolute;
   top: 12px;

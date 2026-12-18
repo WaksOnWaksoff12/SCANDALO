@@ -55,3 +55,35 @@ export async function fetchScanArrayBuffer(name) {
   }
   return response.arrayBuffer();
 }
+
+/**
+ * Calls the backend's point-to-point measurement endpoint (Stage 5D) --
+ * every number in the result comes from the existing Python
+ * measurements/ package; this function only sends the two point indices
+ * and returns whatever JSON comes back, unmodified.
+ * @returns {Promise<object>} the full MeasurementReport.to_dict() shape.
+ */
+export async function measureScan(scanName, pointAIndex, pointBIndex) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/scans/${encodeURIComponent(scanName)}/measure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ point_a_index: pointAIndex, point_b_index: pointBIndex }),
+    });
+  } catch (networkError) {
+    throw new ApiError(`Could not reach the backend API to measure. (${networkError.message})`, null);
+  }
+  if (!response.ok) {
+    let description = `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      if (body?.description) description = body.description;
+    } catch {
+      // Response body wasn't JSON (e.g. Flask's default HTML error page) --
+      // fall back to the plain HTTP status, never crash on a parse error.
+    }
+    throw new ApiError(`Measurement failed: ${description}`, response.status);
+  }
+  return response.json();
+}

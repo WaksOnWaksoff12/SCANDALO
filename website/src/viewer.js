@@ -14,6 +14,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PLYLoader } from "three/examples/jsm/loaders/PLYLoader.js";
+import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { wasClick } from "./pickDecision.js";
 import { pickingThresholdFor, resolvePickedIndex } from "./picking.js";
 
@@ -34,6 +35,17 @@ const MARKER_COLORS = { a: 0xe61a1a, b: 0x1a66e6 };
 const MARKER_RADIUS_FRACTION_OF_DIAGONAL = 0.012;
 const MIN_MARKER_RADIUS = 1e-6;
 
+// The measurement segment between A and B. A thin cylinder, not a
+// THREE.Line -- most platforms' WebGL implementations ignore
+// LineBasicMaterial.linewidth entirely (a well-known Three.js/ANGLE
+// limitation, the same reason cli_measure.py's own Open3D visualization
+// uses a cylinder rather than a LineSet), so a cylinder is the only way
+// to reliably render a visibly thick measurement line here too.
+const SEGMENT_COLOR = 0xe6cc1a;
+const SEGMENT_RADIUS_FRACTION_OF_DIAGONAL = 0.003;
+const MIN_SEGMENT_RADIUS = 1e-6;
+const CYLINDER_LOCAL_AXIS = new THREE.Vector3(0, 1, 0);
+
 export class ScanViewer {
   constructor(container) {
     this.container = container;
@@ -49,12 +61,34 @@ export class ScanViewer {
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.container.appendChild(this.renderer.domElement);
 
+    // Stage 5E: HTML/CSS distance label, rendered as a DOM overlay kept
+    // in sync with the 3D scene every frame. This is the direct fix for
+    // Virgin 4's documented label problems (invisible, buried, tilted --
+    // see docs/virgin4_handoff.md section 7/8): ordinary CSS text is
+    // always legible and always faces the viewer by construction, no
+    // per-frame billboard-rotation math needed. The deliberate tradeoff,
+    // stated here rather than glossed over: CSS2DObject is not
+    // depth-tested against the WebGL scene, so the label always renders
+    // on top of the point cloud even when its anchor point is, from the
+    // current camera angle, behind other geometry -- exactly the
+    // "always stays visible" behavior the approved UX requirements ask
+    // for, at the cost of never being occluded the way a "real" 3D
+    // object would be.
+    this.labelRenderer = new CSS2DRenderer();
+    this.labelRenderer.domElement.style.position = "absolute";
+    this.labelRenderer.domElement.style.top = "0px";
+    this.labelRenderer.domElement.style.left = "0px";
+    this.labelRenderer.domElement.style.pointerEvents = "none";
+    this.container.appendChild(this.labelRenderer.domElement);
+
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
 
     this.pointCloud = null;
     this._markers = { a: null, b: null };
+    this._measurementSegment = null;
+    this._measurementLabel = null;
 
     // Stage 5C: mouse-based point picking. `onPointClicked` is a public
     // callback the consumer (main.js) sets to react to a completed
@@ -115,6 +149,7 @@ export class ScanViewer {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.labelRenderer.setSize(width, height);
   }
 
   _animate() {
@@ -122,6 +157,7 @@ export class ScanViewer {
     this._rafHandle = requestAnimationFrame(this._animate);
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    this.labelRenderer.render(this.scene, this.camera);
   }
 
   /**
@@ -140,6 +176,7 @@ export class ScanViewer {
     geometry.computeBoundingBox();
 
     this.clearMarkers();
+    this.clearMeasurementVisuals();
     this._clearCurrentPointCloud();
 
     const material = new THREE.PointsMaterial({
@@ -290,6 +327,84 @@ export class ScanViewer {
     this._clearMarker("b");
   }
 
+  /**
+   * Draws the yellow measurement-segment cylinder between the points
+   * currently at `indexA`/`indexB`. A zero-length measurement (both
+   * indices resolve to the same coordinate) draws nothing here -- there
+   * is no direction to build a cylinder from -- matching
+   * cli_measure.py's own documented behavior for that case; the marker
+   * spheres and the label (showMeasurementLabel) still show it.
+   */
+  showMeasurementSegment(indexA, indexB) {
+    this._clearMeasurementSegment();
+    const coordA = this.getPointCoordinate(indexA);
+    const coordB = this.getPointCoordinate(indexB);
+    if (!coordA || !coordB) return;
+
+    const a = new THREE.Vector3(...coordA);
+    const b = new THREE.Vector3(...coordB);
+    const segmentVector = new THREE.Vector3().subVectors(b, a);
+    const length = segmentVector.length();
+    if (length < 1e-9) return;
+
+    const size = new THREE.Vector3();
+    const diagonal = this._currentBoundingBox ? this._currentBoundingBox.getSize(size).length() : 1;
+    const radius = Math.max(diagonal * SEGMENT_RADIUS_FRACTION_OF_DIAGONAL, MIN_SEGMENT_RADIUS);
+
+    const geometry = new THREE.CylinderGeometry(radius, radius, length, 12);
+    const material = new THREE.MeshBasicMaterial({ color: SEGMENT_COLOR });
+    const cylinder = new THREE.Mesh(geometry, material);
+    cylinder.position.addVectors(a, b).multiplyScalar(0.5);
+    cylinder.quaternion.setFromUnitVectors(CYLINDER_LOCAL_AXIS, segmentVector.normalize());
+    this.scene.add(cylinder);
+    this._measurementSegment = cylinder;
+  }
+
+  _clearMeasurementSegment() {
+    if (!this._measurementSegment) return;
+    this.scene.remove(this._measurementSegment);
+    this._measurementSegment.geometry.dispose();
+    this._measurementSegment.material.dispose();
+    this._measurementSegment = null;
+  }
+
+  /**
+   * Shows an HTML/CSS label (see the CSS2DRenderer setup in the
+   * constructor) reading `text` at the midpoint between `indexA` and
+   * `indexB`. The caller (main.js) is responsible for formatting `text`
+   * (see labelFormat.js) -- this method only places it.
+   */
+  showMeasurementLabel(indexA, indexB, text) {
+    this._clearMeasurementLabel();
+    const coordA = this.getPointCoordinate(indexA);
+    const coordB = this.getPointCoordinate(indexB);
+    if (!coordA || !coordB) return;
+
+    const div = document.createElement("div");
+    div.className = "measurement-label";
+    div.textContent = text;
+
+    const labelObject = new CSS2DObject(div);
+    labelObject.position.set(
+      (coordA[0] + coordB[0]) / 2,
+      (coordA[1] + coordB[1]) / 2,
+      (coordA[2] + coordB[2]) / 2,
+    );
+    this.scene.add(labelObject);
+    this._measurementLabel = labelObject;
+  }
+
+  _clearMeasurementLabel() {
+    if (!this._measurementLabel) return;
+    this.scene.remove(this._measurementLabel);
+    this._measurementLabel = null;
+  }
+
+  clearMeasurementVisuals() {
+    this._clearMeasurementSegment();
+    this._clearMeasurementLabel();
+  }
+
   dispose() {
     this._disposed = true;
     if (this._rafHandle !== null) cancelAnimationFrame(this._rafHandle);
@@ -297,11 +412,15 @@ export class ScanViewer {
     this.renderer.domElement.removeEventListener("pointerdown", this._onPointerDown);
     this.renderer.domElement.removeEventListener("pointerup", this._onPointerUp);
     this.clearMarkers();
+    this.clearMeasurementVisuals();
     this._clearCurrentPointCloud();
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
+    }
+    if (this.labelRenderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.labelRenderer.domElement);
     }
   }
 }

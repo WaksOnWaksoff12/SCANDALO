@@ -1,8 +1,9 @@
 import "./style.css";
 import { ScanViewer } from "./viewer.js";
-import { listScans, fetchScanArrayBuffer, ApiError } from "./api.js";
+import { listScans, fetchScanArrayBuffer, measureScan, ApiError } from "./api.js";
 import { pickDefaultScan } from "./scanSelection.js";
 import { emptySelection, isComplete, nextSelectionState } from "./selectionState.js";
+import { formatDistanceLabel, formatMeasurementSummaryLines } from "./labelFormat.js";
 
 const statusEl = document.getElementById("status-bar");
 const selectionInfoEl = document.getElementById("selection-info");
@@ -26,25 +27,68 @@ function formatPointLine(label, index) {
   return `Point ${label.toUpperCase()}: index ${index} @ (${coordinateText})`;
 }
 
-function renderSelection() {
-  const lines = [formatPointLine("a", selection.a), formatPointLine("b", selection.b)];
-  if (isComplete(selection)) {
-    lines.push("Both points selected. Click again to start a new selection.");
-  }
+function renderSelection(extraLines = []) {
+  const lines = [formatPointLine("a", selection.a), formatPointLine("b", selection.b), ...extraLines];
+  selectionInfoEl.classList.remove("error");
   selectionInfoEl.textContent = lines.join("\n");
 }
 
+function renderSelectionError(message) {
+  renderSelection([`Measurement failed: ${message}`]);
+  selectionInfoEl.classList.add("error");
+}
+
 let selection = emptySelection();
+let currentScanName = null;
+// Guards against a stale measurement response winning a race against a
+// newer selection -- e.g. the user picks A, B (triggering a measure
+// call), then immediately starts a fresh selection before that call
+// resolves. Only the response matching the CURRENT request token is
+// ever applied to the viewer/UI.
+let measurementRequestToken = 0;
 
 const viewer = new ScanViewer(container);
 resetButton.disabled = true;
 resetButton.addEventListener("click", () => viewer.resetView());
 
+async function runMeasurement() {
+  const thisToken = ++measurementRequestToken;
+  renderSelection(["Measuring..."]);
+
+  let report;
+  try {
+    report = await measureScan(currentScanName, selection.a, selection.b);
+  } catch (err) {
+    if (thisToken !== measurementRequestToken) return; // superseded by a newer pick
+    renderSelectionError(describeError(err, "measure"));
+    return;
+  }
+  if (thisToken !== measurementRequestToken) return; // superseded by a newer pick
+
+  viewer.showMeasurementSegment(selection.a, selection.b);
+  viewer.showMeasurementLabel(selection.a, selection.b, formatDistanceLabel(report));
+  renderSelection(formatMeasurementSummaryLines(report));
+}
+
 viewer.onPointClicked = (pickedIndex) => {
+  const wasComplete = isComplete(selection);
   selection = nextSelectionState(selection, pickedIndex);
   viewer.setMarker("a", selection.a);
   viewer.setMarker("b", selection.b);
-  renderSelection();
+
+  if (wasComplete && isComplete(selection) === false) {
+    // A fresh selection just started (selectionState.js resets B to
+    // null) -- clear the previous measurement's segment/label rather
+    // than leaving a stale one on screen pointing at the old points.
+    measurementRequestToken += 1; // invalidate any in-flight measurement
+    viewer.clearMeasurementVisuals();
+  }
+
+  if (isComplete(selection)) {
+    runMeasurement();
+  } else {
+    renderSelection();
+  }
 };
 
 async function init() {
@@ -78,7 +122,9 @@ async function init() {
 
   viewer.loadFromArrayBuffer(buffer);
   resetButton.disabled = false;
+  currentScanName = defaultScan;
   selection = emptySelection();
+  measurementRequestToken += 1;
   renderSelection();
   setStatus(`Scan: ${defaultScan} (coordinate units: unverified)`);
 }
