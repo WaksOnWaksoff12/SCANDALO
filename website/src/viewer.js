@@ -14,6 +14,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PLYLoader } from "three/examples/jsm/loaders/PLYLoader.js";
+import { wasClick } from "./pickDecision.js";
+import { pickingThresholdFor, resolvePickedIndex } from "./picking.js";
 
 const BACKGROUND_COLOR = 0x202225;
 const POINT_COLOR = 0xbfc3c9;
@@ -24,6 +26,13 @@ const POINT_COLOR = 0xbfc3c9;
 const POINT_SIZE_FRACTION_OF_DIAGONAL = 0.0015;
 const MIN_POINT_SIZE = 1e-6;
 const CAMERA_FIT_MARGIN = 1.6;
+
+// Point A/B marker spheres, colored the same way cli_measure.py's own
+// --visualize does (red A, blue B), so the two viewers read consistently
+// to the project owner.
+const MARKER_COLORS = { a: 0xe61a1a, b: 0x1a66e6 };
+const MARKER_RADIUS_FRACTION_OF_DIAGONAL = 0.012;
+const MIN_MARKER_RADIUS = 1e-6;
 
 export class ScanViewer {
   constructor(container) {
@@ -45,6 +54,21 @@ export class ScanViewer {
     this.controls.dampingFactor = 0.08;
 
     this.pointCloud = null;
+    this._markers = { a: null, b: null };
+
+    // Stage 5C: mouse-based point picking. `onPointClicked` is a public
+    // callback the consumer (main.js) sets to react to a completed
+    // click-to-pick gesture; this class only resolves raw Three.js
+    // pointer events into a point INDEX (or null for an empty
+    // selection) and never maintains selection state itself (see
+    // selectionState.js, owned by main.js).
+    this.onPointClicked = null;
+    this._raycaster = new THREE.Raycaster();
+    this._pointerDownPosition = null;
+    this._onPointerDown = this._onPointerDown.bind(this);
+    this._onPointerUp = this._onPointerUp.bind(this);
+    this.renderer.domElement.addEventListener("pointerdown", this._onPointerDown);
+    this.renderer.domElement.addEventListener("pointerup", this._onPointerUp);
 
     this._onResize = this._onResize.bind(this);
     this._onResize();
@@ -52,6 +76,37 @@ export class ScanViewer {
 
     this._animate = this._animate.bind(this);
     this._rafHandle = requestAnimationFrame(this._animate);
+  }
+
+  _onPointerDown(event) {
+    this._pointerDownPosition = { x: event.clientX, y: event.clientY };
+  }
+
+  _onPointerUp(event) {
+    const downPosition = this._pointerDownPosition;
+    this._pointerDownPosition = null;
+    if (!downPosition) return;
+
+    const upPosition = { x: event.clientX, y: event.clientY };
+    // The core fix for "accidental clicks during camera dragging": a
+    // pointerup that followed a real drag (used by OrbitControls for
+    // orbit/pan) is never treated as a pick attempt.
+    if (!wasClick(downPosition, upPosition)) return;
+    if (!this.pointCloud || !this._currentBoundingBox) return;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const pointerNdc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this._raycaster.setFromCamera(pointerNdc, this.camera);
+
+    const size = new THREE.Vector3();
+    this._currentBoundingBox.getSize(size);
+    this._raycaster.params.Points.threshold = pickingThresholdFor(size.length());
+
+    const pickedIndex = resolvePickedIndex(this._raycaster, this.pointCloud);
+    if (this.onPointClicked) this.onPointClicked(pickedIndex);
   }
 
   _onResize() {
@@ -84,6 +139,7 @@ export class ScanViewer {
     // position attribute itself.
     geometry.computeBoundingBox();
 
+    this.clearMarkers();
     this._clearCurrentPointCloud();
 
     const material = new THREE.PointsMaterial({
@@ -181,10 +237,66 @@ export class ScanViewer {
     return this._currentBoundingBox ? this._currentBoundingBox.clone() : null;
   }
 
+  /**
+   * The (display-precision, Float32-downcast -- see
+   * `_downcastFloat64Attributes`) coordinate currently stored at `index`
+   * in the loaded cloud, or null if there is no loaded cloud / the index
+   * is out of range. For on-screen display and marker placement only;
+   * never the authoritative source for a measurement (Stage 5D resolves
+   * that server-side, by this same index, from the backend's own
+   * double-precision load).
+   */
+  getPointCoordinate(index) {
+    if (!this.pointCloud || index === null || index === undefined) return null;
+    const position = this.pointCloud.geometry.attributes.position;
+    if (index < 0 || index >= position.count) return null;
+    return [position.getX(index), position.getY(index), position.getZ(index)];
+  }
+
+  /**
+   * Shows (or, with `index === null`, clears) the `label` ("a" or "b")
+   * marker sphere at the given point index's current on-screen position.
+   */
+  setMarker(label, index) {
+    this._clearMarker(label);
+    if (index === null || index === undefined) return;
+    const coordinate = this.getPointCoordinate(index);
+    if (!coordinate) return;
+
+    const size = new THREE.Vector3();
+    const diagonal = this._currentBoundingBox ? this._currentBoundingBox.getSize(size).length() : 1;
+    const radius = Math.max(diagonal * MARKER_RADIUS_FRACTION_OF_DIAGONAL, MIN_MARKER_RADIUS);
+
+    const marker = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 16, 16),
+      new THREE.MeshBasicMaterial({ color: MARKER_COLORS[label] }),
+    );
+    marker.position.set(coordinate[0], coordinate[1], coordinate[2]);
+    this.scene.add(marker);
+    this._markers[label] = marker;
+  }
+
+  _clearMarker(label) {
+    const existing = this._markers[label];
+    if (!existing) return;
+    this.scene.remove(existing);
+    existing.geometry.dispose();
+    existing.material.dispose();
+    this._markers[label] = null;
+  }
+
+  clearMarkers() {
+    this._clearMarker("a");
+    this._clearMarker("b");
+  }
+
   dispose() {
     this._disposed = true;
     if (this._rafHandle !== null) cancelAnimationFrame(this._rafHandle);
     window.removeEventListener("resize", this._onResize);
+    this.renderer.domElement.removeEventListener("pointerdown", this._onPointerDown);
+    this.renderer.domElement.removeEventListener("pointerup", this._onPointerUp);
+    this.clearMarkers();
     this._clearCurrentPointCloud();
     this.controls.dispose();
     this.renderer.dispose();

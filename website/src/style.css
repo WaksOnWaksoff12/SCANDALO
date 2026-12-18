@@ -46,6 +46,25 @@ html, body {
   color: #ffe2e2;
 }
 
+.selection-info {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  max-width: min(480px, calc(100vw - 24px));
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: rgba(20, 20, 22, 0.78);
+  color: #e8e8ea;
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: none;
+  white-space: pre-line;
+}
+
+.selection-info:empty {
+  display: none;
+}
+
 .toolbar {
   position: absolute;
   top: 12px;
