@@ -22,13 +22,15 @@ from measurements.measurement_quality import (  # noqa: E402
 from measurements.plane_snapping import PlaneCorrespondence  # noqa: E402
 
 
-def _correspondence(plane_index=0, rms=0.004, max_abs=0.01, fraction=0.2, classification="wall_candidate"):
+def _correspondence(plane_index=0, rms=0.004, max_abs=0.01, fraction=0.2, classification="wall_candidate",
+                     footprint_diagonal=10.0):
     return PlaneCorrespondence(
         plane_index=plane_index,
         derived_centroid=(0.0, 0.0, 5.0),
         derived_normal=(0.0, 0.0, 1.0),
         angle_to_reported_normal_deg=1.2,
         plane_cloud_point_count=500,
+        plane_footprint_diagonal=footprint_diagonal,
         reported_rms_residual=rms,
         reported_max_abs_residual=max_abs,
         reported_inlier_fraction_of_original=fraction,
@@ -133,6 +135,72 @@ class TestBuildMeasurementQualityReportSnapped(unittest.TestCase):
         self.assertEqual(report.endpoint_b.plane_fit_classification, "wall_candidate")
         self.assertEqual(report.endpoint_b.snap_displacement, 2.0)
         self.assertEqual(report.endpoint_b.plane_index, 3)
+        self.assertEqual(report.endpoint_b.plane_footprint_diagonal, 10.0)
+
+    def test_projected_point_with_good_support_does_not_warn(self):
+        # nearest_observed_distance=0.01 against a footprint diagonal of
+        # 10.0 is 0.1% -- well under the warning threshold.
+        report = build_measurement_quality_report(
+            self.measurement, plane_correspondence_b=self.correspondence
+        )
+        self.assertFalse(any("lacks nearby observed support" in w for w in report.warnings))
+
+    def test_projected_point_lacking_nearby_support_warns(self):
+        from measurements.measurement_point import MeasurementPoint, EndpointProvenance
+
+        far_from_support_b = MeasurementPoint(
+            coordinate=(2.0, 2.0, 5.0),
+            provenance=EndpointProvenance.PROJECTED_POINT,
+            source_label="cloud_a",
+            source_index=None,
+            nearest_observed_distance=5.0,  # 50% of footprint_diagonal=10.0
+            details={
+                "snap_mode": "projected",
+                "plane_index": 3,
+                "source_coordinate": (2.0, 2.0, 7.0),
+                "snap_displacement": 2.0,
+            },
+        )
+        measurement = measure_point_to_point(self.a, far_from_support_b)
+        report = build_measurement_quality_report(
+            measurement, plane_correspondence_b=self.correspondence
+        )
+        self.assertTrue(any("lacks nearby observed support" in w for w in report.warnings))
+
+    def test_nearest_mode_snap_never_triggers_support_warning(self):
+        # "nearest" mode always IS an observed point (nearest_observed_distance
+        # is 0.0 by construction in plane_snapping.snap_to_plane), so the
+        # "lacks nearby observed support" warning must never fire for it.
+        from measurements.measurement_point import MeasurementPoint, EndpointProvenance
+
+        nearest_b = MeasurementPoint(
+            coordinate=(2.0, 2.0, 5.0),
+            provenance=EndpointProvenance.OBSERVED_POINT,
+            source_label="cloud_a",
+            source_index=42,
+            nearest_observed_distance=0.0,
+            details={
+                "snap_mode": "nearest",
+                "plane_index": 3,
+                "source_coordinate": (2.0, 2.0, 7.0),
+                "snap_displacement": 2.0,
+            },
+        )
+        measurement = measure_point_to_point(self.a, nearest_b)
+        report = build_measurement_quality_report(
+            measurement, plane_correspondence_b=self.correspondence
+        )
+        self.assertFalse(any("lacks nearby observed support" in w for w in report.warnings))
+
+    def test_snapped_endpoint_with_same_source_label_does_not_warn_different_sources(self):
+        # Fixed after a safety review: a snapped endpoint sharing its
+        # source_label with its unsnapped partner (as cli_measure.py now
+        # constructs it) must not trigger a false "different sources"
+        # warning just because it was snapped.
+        report = build_measurement_quality_report(
+            self.measurement, plane_correspondence_b=self.correspondence
+        )
+        self.assertFalse(any("different sources" in w for w in report.warnings))
 
     def test_missing_correspondence_for_snapped_endpoint_raises(self):
         with self.assertRaises(MeasurementQualityError):

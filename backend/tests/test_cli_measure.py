@@ -55,15 +55,31 @@ def _write_flat_plane_ply(path: Path, z: float = 5.0, n: int = 300, seed: int = 
     return points
 
 
+def _centroid_and_extent(points) -> tuple:
+    """The exact centroid/extent verify_plane_correspondence() itself
+    would derive from these points -- used so report fixtures pass the
+    centroid/extent consistency checks honestly rather than by luck."""
+    points = np.asarray(points, dtype=float)
+    centroid = tuple(float(v) for v in points.mean(axis=0))
+    extent = tuple(float(v) for v in (points.max(axis=0) - points.min(axis=0)))
+    return centroid, extent
+
+
 def _write_plane_report_json(
     path: Path,
     source_path: str,
     plane_index: int,
     inlier_count: int,
     normal,
+    centroid=None,
+    extent=None,
     rms_residual: float = 0.001,
     max_abs_residual: float = 0.003,
 ):
+    if centroid is None:
+        centroid = (0.0, 0.0, 5.0)
+    if extent is None:
+        extent = (4.0, 4.0, 0.0)
     report = {
         "metadata": {"source_path": source_path, "coordinate_units": "unverified"},
         "parameters": {"distance_threshold": 0.02},
@@ -71,8 +87,8 @@ def _write_plane_report_json(
             {
                 "plane_index": plane_index,
                 "normal": list(normal),
-                "centroid": [0.0, 0.0, 5.0],
-                "extent": [4.0, 4.0, 0.0],
+                "centroid": list(centroid),
+                "extent": list(extent),
                 "bounding_box_min": [-2.0, -2.0, 5.0],
                 "bounding_box_max": [2.0, 2.0, 5.0],
                 "inlier_count": inlier_count,
@@ -245,8 +261,10 @@ class TestPlaneSnapping(unittest.TestCase):
             plane_cloud_path = Path(tmp) / "plane_00.ply"
             _write_two_point_ply(plane_cloud_path, points)
             report_path = Path(tmp) / "report.json"
+            centroid, extent = _centroid_and_extent(points)
             _write_plane_report_json(
-                report_path, str(scene_path), 0, len(points), normal=(0.0, 0.0, 1.0)
+                report_path, str(scene_path), 0, len(points), normal=(0.0, 0.0, 1.0),
+                centroid=centroid, extent=extent,
             )
 
             result = run_cli(
@@ -271,8 +289,10 @@ class TestPlaneSnapping(unittest.TestCase):
             plane_cloud_path = Path(tmp) / "plane_00.ply"
             _write_two_point_ply(plane_cloud_path, points)
             report_path = Path(tmp) / "report.json"
+            centroid, extent = _centroid_and_extent(points)
             _write_plane_report_json(
-                report_path, str(scene_path), 0, len(points), normal=(0.0, 0.0, 1.0)
+                report_path, str(scene_path), 0, len(points), normal=(0.0, 0.0, 1.0),
+                centroid=centroid, extent=extent,
             )
 
             result = run_cli(
@@ -389,7 +409,8 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
         self.assertEqual(exit_code, cli_measure.EXIT_OK)
         self.assertEqual(len(calls), 1)
         geometries = calls[0][0][0]
-        self.assertEqual(len(geometries), 4)
+        # background + sphere_a + sphere_b + cylinder + distance label.
+        self.assertEqual(len(geometries), 5)
 
     def test_visualization_geometries_do_not_mutate_cloud(self):
         sys.path.insert(0, str(PROJECT_ROOT / "backend"))
@@ -403,9 +424,51 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
         before = np.asarray(cloud.points).copy()
         point_a = point_from_coordinate((0.0, 0.0, 0.0), "a")
         point_b = point_from_coordinate((1.0, 1.0, 1.0), "b")
-        geometries = cli_measure.build_measurement_visualization_geometries(cloud, point_a, point_b)
-        self.assertEqual(len(geometries), 4)
+        geometries = cli_measure.build_measurement_visualization_geometries(
+            cloud, point_a, point_b, 1.7320508075688772, "unverified"
+        )
+        self.assertEqual(len(geometries), 5)
         np.testing.assert_array_equal(before, np.asarray(cloud.points))
+        self.assertEqual(point_a.coordinate, (0.0, 0.0, 0.0))
+        self.assertEqual(point_b.coordinate, (1.0, 1.0, 1.0))
+
+    def test_cylinder_present_for_nonzero_length_segment(self):
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+        from measurements.measurement_point import point_from_coordinate
+
+        importlib.reload(cli_measure)
+
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(np.array([[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]]))
+        point_a = point_from_coordinate((0.0, 0.0, 0.0), "a")
+        point_b = point_from_coordinate((3.0, 4.0, 0.0), "b")
+        geometries = cli_measure.build_measurement_visualization_geometries(
+            cloud, point_a, point_b, 5.0, "unverified"
+        )
+        mesh_vertex_counts = sorted(
+            len(g.vertices) for g in geometries if isinstance(g, o3d.geometry.TriangleMesh)
+        )
+        # Two spheres (same vertex count as each other), one cylinder, one
+        # text-label mesh -- four distinct TriangleMesh geometries.
+        self.assertEqual(len(mesh_vertex_counts), 4)
+        self.assertNotIsInstance(geometries[0], o3d.geometry.TriangleMesh)
+
+    def test_zero_length_segment_omits_cylinder_but_keeps_markers_and_label(self):
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+        from measurements.measurement_point import point_from_coordinate
+
+        importlib.reload(cli_measure)
+
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]))
+        same_point = point_from_coordinate((0.5, 0.5, 0.5), "a")
+        geometries = cli_measure.build_measurement_visualization_geometries(
+            cloud, same_point, same_point, 0.0, "unverified"
+        )
+        # background + sphere_a + sphere_b + label (no cylinder).
+        self.assertEqual(len(geometries), 4)
 
 
 @unittest.skipUnless(

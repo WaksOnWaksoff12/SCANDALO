@@ -57,6 +57,18 @@ Two snap modes, each clearly provenance-labeled (never interchangeable):
   observed.
 
 Nothing here mutates the plane cloud, the report, or the raw point.
+
+IMPORTANT QUALIFICATION, added after a safety review: the checks in
+``verify_plane_correspondence`` (source path, inlier count, a PCA-derived
+normal, centroid, and extent) are consistency heuristics built only from
+what the report and the loaded plane cloud actually carry. Together they
+make an accidental mismatch very unlikely, but they are not a
+cryptographic proof of identity -- there is no stored hash or per-point
+identity check available, because Virgin 3's JSON report does not
+persist per-point data at all (see above). A different plane cloud that
+happened to coincidentally match on source path, inlier count, normal
+direction, centroid position, and spatial extent could still pass. This
+is stated here rather than glossed over.
 """
 
 from __future__ import annotations
@@ -71,6 +83,9 @@ import open3d as o3d
 from measurements.measurement_point import EndpointProvenance, MeasurementPoint
 
 DEFAULT_ANGLE_CONSISTENCY_TOLERANCE_DEG = 10.0
+DEFAULT_CENTROID_CONSISTENCY_TOLERANCE_FRACTION = 0.05
+DEFAULT_EXTENT_CONSISTENCY_TOLERANCE_FRACTION = 0.10
+_MIN_SCALE_FLOOR = 1e-9
 
 _VALID_SNAP_MODES = ("nearest", "projected")
 
@@ -92,6 +107,7 @@ class PlaneCorrespondence:
     derived_normal: Tuple[float, float, float]
     angle_to_reported_normal_deg: float
     plane_cloud_point_count: int
+    plane_footprint_diagonal: float
     reported_rms_residual: float
     reported_max_abs_residual: float
     reported_inlier_fraction_of_original: float
@@ -144,12 +160,14 @@ def verify_plane_correspondence(
     plane_index: int,
     scan_path: Union[str, Path],
     angle_tolerance_deg: float = DEFAULT_ANGLE_CONSISTENCY_TOLERANCE_DEG,
+    centroid_tolerance_fraction: float = DEFAULT_CENTROID_CONSISTENCY_TOLERANCE_FRACTION,
+    extent_tolerance_fraction: float = DEFAULT_EXTENT_CONSISTENCY_TOLERANCE_FRACTION,
 ) -> PlaneCorrespondence:
     """Verify that ``plane_cloud`` plausibly IS the real inlier cloud
     that ``report``'s entry for ``plane_index`` describes, for the point
     cloud being measured at ``scan_path``.
 
-    Three independent checks, ALL must pass, or this raises
+    Five independent checks, ALL must pass, or this raises
     PlaneSnapError (reject, not warn), per the approved correction:
 
     1. ``report["metadata"]["source_path"]`` resolves to the same file
@@ -160,10 +178,20 @@ def verify_plane_correspondence(
        within ``angle_tolerance_deg`` of the report entry's recorded
        normal (normal sign is ambiguous -- see plane_segmentation.py --
        so the comparison uses the absolute dot product).
+    4. The centroid of ``plane_cloud`` is within
+       ``centroid_tolerance_fraction`` of the plane's own scale (the
+       larger of the report's recorded extent and the loaded cloud's own
+       footprint) of the report entry's recorded centroid.
+    5. The spatial extent (bounding-box diagonal) of ``plane_cloud`` is
+       within ``extent_tolerance_fraction`` of the report entry's
+       recorded extent.
 
-    Never re-runs plane detection, never substitutes another cloud, and
-    never fabricates inlier geometry: a plane cloud that fails any check
-    is rejected outright, not worked around.
+    These five checks together make an accidental mismatch very
+    unlikely but, as the module docstring states, are not a
+    cryptographic proof of identity -- see that docstring for the exact
+    qualification. Never re-runs plane detection, never substitutes
+    another cloud, and never fabricates inlier geometry: a plane cloud
+    that fails any check is rejected outright, not worked around.
     """
     if not isinstance(plane_cloud, o3d.geometry.PointCloud):
         raise PlaneSnapError(
@@ -174,15 +202,18 @@ def verify_plane_correspondence(
     if point_count == 0:
         raise PlaneSnapError("plane_cloud is empty; cannot verify or snap to it.")
 
-    if (
-        isinstance(angle_tolerance_deg, bool)
-        or not isinstance(angle_tolerance_deg, (int, float))
-        or not np.isfinite(angle_tolerance_deg)
-        or not (0 < angle_tolerance_deg <= 45)
+    for name, value, low, high in (
+        ("angle_tolerance_deg", angle_tolerance_deg, 0, 45),
+        ("centroid_tolerance_fraction", centroid_tolerance_fraction, 0, 1.0),
+        ("extent_tolerance_fraction", extent_tolerance_fraction, 0, 2.0),
     ):
-        raise PlaneSnapError(
-            f"angle_tolerance_deg must be in (0, 45], got {angle_tolerance_deg!r}."
-        )
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not np.isfinite(value)
+            or not (low < value <= high)
+        ):
+            raise PlaneSnapError(f"{name} must be in ({low}, {high}], got {value!r}.")
 
     entry = _find_plane_entry(report, plane_index)
 
@@ -208,6 +239,8 @@ def verify_plane_correspondence(
     try:
         reported_inlier_count = int(entry["inlier_count"])
         reported_normal = np.array(entry["normal"], dtype=float)
+        reported_centroid = np.array(entry["centroid"], dtype=float)
+        reported_extent = np.array(entry["extent"], dtype=float)
         reported_rms_residual = float(entry["rms_residual"])
         reported_max_abs_residual = float(entry["max_abs_residual"])
         reported_inlier_fraction = float(entry["inlier_fraction_of_original"])
@@ -228,6 +261,10 @@ def verify_plane_correspondence(
 
     points = np.asarray(plane_cloud.points)
     derived_centroid, derived_normal = _pca_centroid_and_normal(points)
+    derived_bbox_min = points.min(axis=0)
+    derived_bbox_max = points.max(axis=0)
+    derived_extent_vector = derived_bbox_max - derived_bbox_min
+    plane_footprint_diagonal = float(np.linalg.norm(derived_extent_vector))
 
     reported_normal_length = np.linalg.norm(reported_normal)
     if reported_normal_length == 0 or not np.isfinite(reported_normal_length):
@@ -248,12 +285,40 @@ def verify_plane_correspondence(
             "a plane cloud that does not plausibly match the report entry."
         )
 
+    reported_extent_diagonal = float(np.linalg.norm(reported_extent))
+    correspondence_scale = max(reported_extent_diagonal, plane_footprint_diagonal, _MIN_SCALE_FLOOR)
+
+    centroid_distance = float(np.linalg.norm(derived_centroid - reported_centroid))
+    centroid_tolerance = max(centroid_tolerance_fraction * correspondence_scale, _MIN_SCALE_FLOOR)
+    if centroid_distance > centroid_tolerance:
+        raise PlaneSnapError(
+            f"Geometric-consistency check failed for plane {plane_index}: the "
+            f"centroid derived from the loaded plane cloud is {centroid_distance:.6g} "
+            f"away from the report's recorded centroid (tolerance: "
+            f"{centroid_tolerance:.6g}, {centroid_tolerance_fraction:.0%} of the "
+            "plane's own scale). Refusing to snap to a plane cloud that does not "
+            "plausibly match the report entry."
+        )
+
+    extent_difference = abs(plane_footprint_diagonal - reported_extent_diagonal)
+    extent_tolerance = max(extent_tolerance_fraction * max(reported_extent_diagonal, _MIN_SCALE_FLOOR), _MIN_SCALE_FLOOR)
+    if extent_difference > extent_tolerance:
+        raise PlaneSnapError(
+            f"Geometric-consistency check failed for plane {plane_index}: the "
+            f"loaded plane cloud's own bounding-box diagonal "
+            f"({plane_footprint_diagonal:.6g}) differs from the report's recorded "
+            f"extent diagonal ({reported_extent_diagonal:.6g}) by more than "
+            f"{extent_tolerance_fraction:.0%}. Refusing to snap to a plane cloud "
+            "that does not plausibly match the report entry."
+        )
+
     return PlaneCorrespondence(
         plane_index=plane_index,
         derived_centroid=(float(derived_centroid[0]), float(derived_centroid[1]), float(derived_centroid[2])),
         derived_normal=(float(derived_normal[0]), float(derived_normal[1]), float(derived_normal[2])),
         angle_to_reported_normal_deg=angle_deg,
         plane_cloud_point_count=point_count,
+        plane_footprint_diagonal=plane_footprint_diagonal,
         reported_rms_residual=reported_rms_residual,
         reported_max_abs_residual=reported_max_abs_residual,
         reported_inlier_fraction_of_original=reported_inlier_fraction,

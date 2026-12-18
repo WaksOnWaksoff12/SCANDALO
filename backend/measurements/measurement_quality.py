@@ -69,6 +69,8 @@ PLANE_FIT_QUALITY_ONLY_NOTE = (
     "here and must never be read as one."
 )
 
+DEFAULT_PROJECTION_SUPPORT_WARNING_FRACTION = 0.10
+
 
 class MeasurementQualityError(Exception):
     """Raised when a measurement-quality report cannot be safely built."""
@@ -86,6 +88,7 @@ class EndpointQualityNote:
     plane_fit_max_abs_residual: Optional[float] = None
     plane_fit_inlier_fraction_of_original: Optional[float] = None
     plane_fit_classification: Optional[str] = None
+    plane_footprint_diagonal: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,7 @@ def _endpoint_quality_note(
     snap_displacement = point.details.get("snap_displacement")
 
     plane_fit_rms = plane_fit_max = plane_fit_fraction = plane_fit_class = None
+    plane_footprint_diagonal = None
 
     if correspondence is not None:
         if not isinstance(correspondence, PlaneCorrespondence):
@@ -132,6 +136,7 @@ def _endpoint_quality_note(
         plane_fit_max = correspondence.reported_max_abs_residual
         plane_fit_fraction = correspondence.reported_inlier_fraction_of_original
         plane_fit_class = correspondence.reported_classification
+        plane_footprint_diagonal = correspondence.plane_footprint_diagonal
     elif snap_mode is not None:
         raise MeasurementQualityError(
             f"Endpoint '{point.source_label}' was snapped to plane {plane_index} "
@@ -150,6 +155,7 @@ def _endpoint_quality_note(
         plane_fit_max_abs_residual=plane_fit_max,
         plane_fit_inlier_fraction_of_original=plane_fit_fraction,
         plane_fit_classification=plane_fit_class,
+        plane_footprint_diagonal=plane_footprint_diagonal,
     )
 
 
@@ -160,6 +166,14 @@ def _generate_warnings(
 ) -> Tuple[str, ...]:
     warnings = []
 
+    # Fixed after a safety review: a snapped endpoint's source_label is kept
+    # IDENTICAL to its scan's original source_label by the caller (see
+    # cli_measure.py) -- a successful snap has already been validated by
+    # verify_plane_correspondence() to belong to that same scan, so the two
+    # endpoints genuinely share a source whenever this check matters. This
+    # comparison now only fires for an actual source mismatch (e.g. two
+    # endpoints deliberately built from two different cloud files), not as a
+    # side effect of one endpoint having been snapped.
     if note_a.source_label != note_b.source_label:
         warnings.append(
             f"Endpoints come from different sources ('{note_a.source_label}' vs "
@@ -179,6 +193,24 @@ def _generate_warnings(
                 f"{note.nearest_observed_distance:.6g} (unverified units) from the "
                 "nearest real observed point -- it may not lie on the scanned surface."
             )
+
+        if (
+            note.snap_mode == "projected"
+            and note.nearest_observed_distance is not None
+            and note.plane_footprint_diagonal is not None
+            and note.plane_footprint_diagonal > 0
+        ):
+            support_fraction = note.nearest_observed_distance / note.plane_footprint_diagonal
+            if support_fraction > DEFAULT_PROJECTION_SUPPORT_WARNING_FRACTION:
+                warnings.append(
+                    f"Endpoint '{note.source_label}' is a projected point whose "
+                    f"nearest real observed point on plane {note.plane_index} is "
+                    f"{note.nearest_observed_distance:.6g} away "
+                    f"({support_fraction:.0%} of that plane's own observed "
+                    "footprint) -- it lacks nearby observed support and should be "
+                    "treated as an extrapolation beyond the plane's actual scanned "
+                    "extent, not an interpolation within it."
+                )
 
     if measurement.distance == 0.0:
         warnings.append(
@@ -230,6 +262,7 @@ def _endpoint_note_to_dict(note: EndpointQualityNote) -> Dict[str, Any]:
             "max_abs_residual": note.plane_fit_max_abs_residual,
             "inlier_fraction_of_original": note.plane_fit_inlier_fraction_of_original,
             "classification": note.plane_fit_classification,
+            "plane_footprint_diagonal": note.plane_footprint_diagonal,
         }
     return {
         "source_label": note.source_label,

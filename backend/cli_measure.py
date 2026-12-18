@@ -34,6 +34,26 @@ viewer). Endpoints are specified only via the flags above. Do not treat
 any visualization opened by --visualize as supporting mouse-based
 picking -- it does not.
 
+Visualization notes (updated after manual testing found the original
+thin line and missing distance readout):
+* The measurement segment is drawn as a thin 3D cylinder (not a
+  LineSet line), since Open3D's legacy OpenGL viewer does not reliably
+  render LineSet line width on every machine.
+* The distance and its (unverified) coordinate units are drawn as a 3D
+  text label near the segment's midpoint, built from
+  o3d.t.geometry.TriangleMesh.create_text(...).to_legacy() -- an actual
+  triangle mesh rendered through the same legacy OpenGL path as the
+  rest of the scene, NOT the Filament/OffscreenRenderer path (confirmed
+  broken on this machine in Virgin 1). This label is a static 3D
+  object placed beside the segment; it is NOT a camera-facing billboard
+  or a screen-space HUD overlay, and the legacy viewer has no reliable
+  way to add one. The same distance and units are also always printed
+  to the terminal immediately before the viewer opens, so the number is
+  never only available inside the 3D view.
+* A zero-length measurement (both endpoints resolve to the same
+  coordinate) omits the cylinder (there is no direction to build one
+  from) but still draws both endpoint markers and the distance label.
+
 Example (no snapping):
     python backend/cli_measure.py "scans/processed/barracks_cloud.ply" \\
         --point-a-index 0 --point-b-index 1000 \\
@@ -102,9 +122,16 @@ EXIT_REPORT_ERROR = 4
 _POINT_A_COLOR = (0.90, 0.10, 0.10)
 _POINT_B_COLOR = (0.10, 0.40, 0.90)
 _SEGMENT_COLOR = (0.95, 0.80, 0.10)
+_LABEL_COLOR = (1.0, 1.0, 1.0)
 _BACKGROUND_COLOR = (0.75, 0.75, 0.75)
 _SPHERE_RADIUS_FRACTION_OF_DIAGONAL = 0.01
 _MIN_SPHERE_RADIUS = 1e-6
+_CYLINDER_RADIUS_FRACTION_OF_DIAGONAL = 0.003
+_MIN_CYLINDER_RADIUS = 1e-6
+_ZERO_LENGTH_EPSILON = 1e-9
+_LABEL_SIZE_FRACTION_OF_DIAGONAL = 0.02
+_MIN_LABEL_SIZE = 1e-6
+_LABEL_OFFSET_FRACTION_OF_DIAGONAL = 0.015
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -207,43 +234,148 @@ def _maybe_snap_endpoint(
     correspondence = verify_plane_correspondence(
         plane_cloud, report, plane_index, str(scan_path), **correspondence_kwargs
     )
-    snapped = snap_to_plane(
-        point, plane_cloud, correspondence, mode, f"{scan_path}::plane_{plane_index}"
-    )
+    # Fixed after a safety review: use the SAME source_label as the
+    # unsnapped endpoint (str(scan_path)), not a "::plane_N"-suffixed
+    # variant. verify_plane_correspondence() above has already confirmed
+    # this plane cloud corresponds to this same scan, so the two endpoints
+    # genuinely share a source; the plane/snap details are still fully
+    # recorded in the point's own `details` (surfaced by _format_endpoint()
+    # below). A differing label would otherwise make measurement_quality's
+    # "different sources" check fire as a false positive on every snapped
+    # measurement.
+    snapped = snap_to_plane(point, plane_cloud, correspondence, mode, str(scan_path))
     return snapped, correspondence
 
 
-def build_measurement_visualization_geometries(cloud, point_a, point_b):
+def _rotation_matrix_aligning_z_to(direction: np.ndarray) -> np.ndarray:
+    """Rotation matrix mapping the +Z axis onto the given unit vector,
+    via Rodrigues' rotation formula. open3d's create_cylinder() always
+    builds its cylinder along +Z -- this is purely a rendering
+    convenience to orient that cylinder along the actual A->B direction,
+    and is not a claim about which axis is "up" (CLAUDE.md: never assume
+    Z is gravity)."""
+    z_axis = np.array([0.0, 0.0, 1.0])
+    cos_angle = float(np.clip(np.dot(z_axis, direction), -1.0, 1.0))
+    if cos_angle > 1.0 - 1e-12:
+        return np.eye(3)
+    if cos_angle < -1.0 + 1e-12:
+        # 180 degrees opposite: any axis perpendicular to +Z works as
+        # the rotation axis.
+        return np.diag([1.0, -1.0, -1.0])
+    axis = np.cross(z_axis, direction)
+    axis = axis / np.linalg.norm(axis)
+    angle = np.arccos(cos_angle)
+    k_matrix = np.array(
+        [
+            [0.0, -axis[2], axis[1]],
+            [axis[2], 0.0, -axis[0]],
+            [-axis[1], axis[0], 0.0],
+        ]
+    )
+    return np.eye(3) + np.sin(angle) * k_matrix + (1.0 - np.cos(angle)) * (k_matrix @ k_matrix)
+
+
+def _perpendicular_offset_direction(direction: np.ndarray) -> np.ndarray:
+    """An arbitrary-but-deterministic unit vector perpendicular to
+    `direction`, used only to place the distance-text label beside the
+    measurement segment so it does not overlap the segment itself -- a
+    cosmetic placement choice, not an up-axis or gravity claim."""
+    reference = np.array([0.0, 0.0, 1.0])
+    if abs(float(np.dot(direction, reference))) > 1.0 - 1e-6:
+        reference = np.array([0.0, 1.0, 0.0])
+    perpendicular = np.cross(direction, reference)
+    norm = np.linalg.norm(perpendicular)
+    if norm < 1e-12:
+        return np.array([1.0, 0.0, 0.0])
+    return perpendicular / norm
+
+
+def _build_distance_label_mesh(text: str, size: float, position: np.ndarray):
+    """A legacy-renderable 3D text mesh reading `text`, scaled to about
+    `size` across and translated to `position`. Built via
+    o3d.t.geometry.TriangleMesh.create_text(...).to_legacy() -- this uses
+    the ordinary (tensor) triangle-mesh API but the RESULT is converted
+    to a plain legacy TriangleMesh and rendered through the same legacy
+    OpenGL path as the rest of the scene. It is NOT the Filament /
+    OffscreenRenderer path (confirmed non-functional on this machine --
+    see Virgin 1's handoff), so using it here does not reintroduce that
+    problem. The label is a static mesh, not a camera-facing billboard."""
+    label_mesh = o3d.t.geometry.TriangleMesh.create_text(text, depth=1).to_legacy()
+    label_bbox = label_mesh.get_axis_aligned_bounding_box()
+    label_diagonal = float(
+        np.linalg.norm(np.asarray(label_bbox.get_max_bound()) - np.asarray(label_bbox.get_min_bound()))
+    )
+    label_mesh.translate(-label_bbox.get_center())
+    if label_diagonal > 1e-12:
+        label_mesh.scale(size / label_diagonal, center=(0.0, 0.0, 0.0))
+    label_mesh.translate(position)
+    label_mesh.paint_uniform_color(_LABEL_COLOR)
+    label_mesh.compute_vertex_normals()
+    return label_mesh
+
+
+def build_measurement_visualization_geometries(cloud, point_a, point_b, distance, coordinate_units):
     """Copies only -- never mutates `cloud` or either endpoint. Returns
-    [background_cloud, sphere_at_a (red), sphere_at_b (blue), connecting
-    line segment (yellow)]. Sphere radius is a fixed fraction of the
-    cloud's own bounding-box diagonal purely for on-screen legibility --
-    not a measurement and not a claim about physical scale. No text
-    labels are drawn (not implemented in this milestone)."""
+    [background_cloud, sphere_at_a (red), sphere_at_b (blue),
+    (connecting cylinder (yellow), if the two endpoints differ),
+    distance+units text label (white)].
+
+    Sphere radius, cylinder radius, and label size are each a fixed
+    fraction of the cloud's own bounding-box diagonal purely for
+    on-screen legibility -- not a measurement and not a claim about
+    physical scale. If the two endpoints coincide (a zero-length
+    measurement), the cylinder is omitted (there is no A->B direction to
+    build or orient one from) but the markers and the distance label
+    (reading a value of 0) are still drawn."""
     background = o3d.geometry.PointCloud(cloud)
     background.paint_uniform_color(_BACKGROUND_COLOR)
 
     bbox = cloud.get_axis_aligned_bounding_box()
     diagonal = float(np.linalg.norm(np.asarray(bbox.get_max_bound()) - np.asarray(bbox.get_min_bound())))
-    radius = max(diagonal * _SPHERE_RADIUS_FRACTION_OF_DIAGONAL, _MIN_SPHERE_RADIUS)
+    sphere_radius = max(diagonal * _SPHERE_RADIUS_FRACTION_OF_DIAGONAL, _MIN_SPHERE_RADIUS)
 
-    sphere_a = o3d.geometry.TriangleMesh.create_sphere(radius=radius)
+    sphere_a = o3d.geometry.TriangleMesh.create_sphere(radius=sphere_radius)
     sphere_a.translate(np.array(point_a.coordinate))
     sphere_a.paint_uniform_color(_POINT_A_COLOR)
     sphere_a.compute_vertex_normals()
 
-    sphere_b = o3d.geometry.TriangleMesh.create_sphere(radius=radius)
+    sphere_b = o3d.geometry.TriangleMesh.create_sphere(radius=sphere_radius)
     sphere_b.translate(np.array(point_b.coordinate))
     sphere_b.paint_uniform_color(_POINT_B_COLOR)
     sphere_b.compute_vertex_normals()
 
-    line_set = o3d.geometry.LineSet(
-        points=o3d.utility.Vector3dVector([point_a.coordinate, point_b.coordinate]),
-        lines=o3d.utility.Vector2iVector([[0, 1]]),
-    )
-    line_set.colors = o3d.utility.Vector3dVector([_SEGMENT_COLOR])
+    geometries = [background, sphere_a, sphere_b]
 
-    return [background, sphere_a, sphere_b, line_set]
+    coord_a = np.array(point_a.coordinate)
+    coord_b = np.array(point_b.coordinate)
+    segment_vector = coord_b - coord_a
+    segment_length = float(np.linalg.norm(segment_vector))
+    midpoint = (coord_a + coord_b) / 2.0
+
+    if segment_length > _ZERO_LENGTH_EPSILON:
+        direction = segment_vector / segment_length
+        cylinder_radius = max(diagonal * _CYLINDER_RADIUS_FRACTION_OF_DIAGONAL, _MIN_CYLINDER_RADIUS)
+        cylinder = o3d.geometry.TriangleMesh.create_cylinder(radius=cylinder_radius, height=segment_length)
+        cylinder.rotate(_rotation_matrix_aligning_z_to(direction), center=(0.0, 0.0, 0.0))
+        cylinder.translate(midpoint)
+        cylinder.paint_uniform_color(_SEGMENT_COLOR)
+        cylinder.compute_vertex_normals()
+        geometries.append(cylinder)
+        label_offset_direction = _perpendicular_offset_direction(direction)
+    else:
+        # No segment direction exists for a zero-length measurement --
+        # use a fixed fallback offset direction for the label instead of
+        # guessing one.
+        label_offset_direction = np.array([0.0, 0.0, 1.0])
+
+    label_size = max(diagonal * _LABEL_SIZE_FRACTION_OF_DIAGONAL, _MIN_LABEL_SIZE)
+    label_offset = max(diagonal * _LABEL_OFFSET_FRACTION_OF_DIAGONAL, label_size)
+    label_position = midpoint + label_offset_direction * label_offset
+    label_text = f"{distance:.6g} ({coordinate_units})"
+    label_mesh = _build_distance_label_mesh(label_text, label_size, label_position)
+    geometries.append(label_mesh)
+
+    return geometries
 
 
 def _format_endpoint(endpoint_dict) -> str:
@@ -378,7 +510,17 @@ def run(argv=None) -> int:
         print(f"Report written to: {written_report}")
 
     if args.visualize:
-        geometries = build_measurement_visualization_geometries(cloud, point_a, point_b)
+        geometries = build_measurement_visualization_geometries(
+            cloud, point_a, point_b, measurement.distance, measurement.coordinate_units
+        )
+        print("")
+        print(
+            f"Opening viewer -- measured distance: {measurement.distance:.6g} "
+            f"({measurement.coordinate_units} units, unverified). The same figure "
+            "is drawn as a 3D label beside the measurement segment in the viewer; "
+            "the legacy Open3D viewer has no screen-space HUD, so that label is a "
+            "static 3D object, not a camera-facing overlay."
+        )
         o3d.visualization.draw_geometries(
             geometries,
             window_name=f"SCANDALO - measurement - {Path(args.scan_path).name}",
