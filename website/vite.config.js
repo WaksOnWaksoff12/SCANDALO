@@ -22,6 +22,17 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 4173,
     strictPort: true,
+    // Same reasoning as `server.proxy` above -- without this, the built
+    // bundle's fetch('/api/...') calls would hit vite preview's own
+    // static file server (no /api route) instead of the Flask backend,
+    // making "verify the production build" unable to exercise anything
+    // beyond "it compiles".
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:5000",
+        changeOrigin: false,
+      },
+    },
   },
   build: {
     outDir: "dist",
