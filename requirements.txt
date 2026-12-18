@@ -2,8 +2,13 @@
 # Python 3.12
 #
 # Only packages imported directly by the project are listed here.
-# Their own dependencies (Flask, Dash, Plotly, ipywidgets, etc. for Open3D)
-# are resolved automatically by pip.
+# Their own dependencies (Dash, Plotly, ipywidgets, etc. for Open3D) are
+# resolved automatically by pip.
 
 open3d==0.20.0
 numpy==2.5.5
+
+# Virgin 5: backend API for the website viewer (backend/web/, backend/server.py).
+# Already present as a transitive dependency of Dash before Virgin 5; now
+# imported directly, so pinned explicitly here too.
+Flask==3.1.3
