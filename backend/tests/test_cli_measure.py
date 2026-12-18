@@ -1,0 +1,454 @@
+"""Tests for cli_measure.py.
+
+Most tests invoke the CLI as a real subprocess (matching actual usage,
+same convention as test_cli_detect_planes.py) against small synthetic
+point clouds and hand-built plane-report/plane-cloud fixture files. One
+test imports the module directly and monkeypatches Open3D's
+visualization call so --visualize can be exercised without opening a
+real GUI window (same pattern as test_cli_detect_planes.py); the actual
+visual check is manual. A separate opt-in suite at the bottom runs
+against the real Virgin 2/3 output
+(scans/processed/barracks_cloud.ply + barracks_planes.json +
+barracks_planes/plane_00.ply).
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import open3d as o3d
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+CLI_PATH = PROJECT_ROOT / "backend" / "cli_measure.py"
+PYTHON = PROJECT_ROOT / ".venv312" / "Scripts" / "python.exe"
+
+REAL_PROCESSED_CLOUD_PATH = PROJECT_ROOT / "scans" / "processed" / "barracks_cloud.ply"
+REAL_PLANE_REPORT_PATH = PROJECT_ROOT / "scans" / "processed" / "barracks_planes.json"
+REAL_PLANE_00_PATH = PROJECT_ROOT / "scans" / "processed" / "barracks_planes" / "plane_00.ply"
+
+EXIT_OK = 0
+EXIT_LOAD_ERROR = 1
+EXIT_ENDPOINT_ERROR = 2
+EXIT_SNAP_ERROR = 3
+EXIT_REPORT_ERROR = 4
+
+
+def run_cli(args):
+    cmd = [str(PYTHON), str(CLI_PATH)] + [str(a) for a in args]
+    return subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=120)
+
+
+def _write_flat_plane_ply(path: Path, z: float = 5.0, n: int = 300, seed: int = 3, extent: float = 2.0):
+    rng = np.random.default_rng(seed)
+    xy = rng.uniform(-extent, extent, size=(n, 2))
+    points = np.column_stack([xy, np.full(n, z)])
+    cloud = o3d.geometry.PointCloud()
+    cloud.points = o3d.utility.Vector3dVector(points)
+    o3d.io.write_point_cloud(str(path), cloud)
+    return points
+
+
+def _write_plane_report_json(
+    path: Path,
+    source_path: str,
+    plane_index: int,
+    inlier_count: int,
+    normal,
+    rms_residual: float = 0.001,
+    max_abs_residual: float = 0.003,
+):
+    report = {
+        "metadata": {"source_path": source_path, "coordinate_units": "unverified"},
+        "parameters": {"distance_threshold": 0.02},
+        "planes": [
+            {
+                "plane_index": plane_index,
+                "normal": list(normal),
+                "centroid": [0.0, 0.0, 5.0],
+                "extent": [4.0, 4.0, 0.0],
+                "bounding_box_min": [-2.0, -2.0, 5.0],
+                "bounding_box_max": [2.0, 2.0, 5.0],
+                "inlier_count": inlier_count,
+                "inlier_fraction_of_original": 1.0,
+                "rms_residual": rms_residual,
+                "max_abs_residual": max_abs_residual,
+                "classification": "unclassified (no orientation reference supplied)",
+                "classification_evidence": {},
+                "warnings": [],
+            }
+        ],
+        "summary": {"plane_count": 1},
+        "notes": [],
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f)
+
+
+def _write_two_point_ply(path: Path, points):
+    cloud = o3d.geometry.PointCloud()
+    cloud.points = o3d.utility.Vector3dVector(np.asarray(points, dtype=float))
+    o3d.io.write_point_cloud(str(path), cloud)
+
+
+def _write_synthetic_box_obj(path: Path):
+    mesh = o3d.geometry.TriangleMesh.create_box(width=1.0, height=1.0, depth=1.0)
+    mesh.compute_vertex_normals()
+    o3d.io.write_triangle_mesh(str(path), mesh)
+
+
+class TestBasicMeasurement(unittest.TestCase):
+    def test_measure_by_index_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+            result = run_cli([cloud_path, "--point-a-index", "0", "--point-b-index", "1"])
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertIn("Distance: 5", result.stdout)
+
+    def test_measure_by_coordinate_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+            result = run_cli(
+                [cloud_path, "--point-a-coordinate", "0,0,0", "--point-b-coordinate", "3,4,0"]
+            )
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertIn("Distance: 5", result.stdout)
+
+    def test_zero_distance_warning_appears(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[1.0, 1.0, 1.0]])
+            result = run_cli([cloud_path, "--point-a-index", "0", "--point-b-index", "0"])
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertIn("exactly zero", result.stdout)
+
+    def test_missing_file_errors(self):
+        result = run_cli(["does_not_exist.ply", "--point-a-index", "0", "--point-b-index", "1"])
+        self.assertEqual(result.returncode, EXIT_LOAD_ERROR)
+        self.assertIn("Error", result.stderr)
+
+    def test_mesh_input_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            obj_path = Path(tmp) / "box.obj"
+            _write_synthetic_box_obj(obj_path)
+            result = run_cli([obj_path, "--point-a-index", "0", "--point-b-index", "1"])
+            self.assertEqual(result.returncode, EXIT_LOAD_ERROR)
+            self.assertIn("point-cloud inputs only", result.stderr)
+
+    def test_out_of_range_index_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+            result = run_cli([cloud_path, "--point-a-index", "99", "--point-b-index", "1"])
+            self.assertEqual(result.returncode, EXIT_ENDPOINT_ERROR)
+
+    def test_malformed_coordinate_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+            result = run_cli([cloud_path, "--point-a-coordinate", "1,2", "--point-b-index", "1"])
+            self.assertEqual(result.returncode, EXIT_ENDPOINT_ERROR)
+
+    def test_missing_required_argument_exits_nonzero(self):
+        result = run_cli(["does_not_exist.ply"])
+        self.assertNotEqual(result.returncode, EXIT_OK)
+
+    def test_both_index_and_coordinate_for_same_point_rejected_by_argparse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+            result = run_cli(
+                [cloud_path, "--point-a-index", "0", "--point-a-coordinate", "1,1,1", "--point-b-index", "1"]
+            )
+            self.assertNotEqual(result.returncode, EXIT_OK)
+
+
+class TestReportWriting(unittest.TestCase):
+    def test_writes_report_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+            report_path = Path(tmp) / "measurement.json"
+            result = run_cli(
+                [
+                    cloud_path, "--point-a-index", "0", "--point-b-index", "1",
+                    "--report", report_path,
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertTrue(report_path.exists())
+            with open(report_path, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data["measurement"]["distance"], 5.0)
+
+    def test_refuses_overwrite_without_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+            report_path = Path(tmp) / "measurement.json"
+            run_cli([cloud_path, "--point-a-index", "0", "--point-b-index", "1", "--report", report_path])
+            result = run_cli(
+                [cloud_path, "--point-a-index", "0", "--point-b-index", "1", "--report", report_path]
+            )
+            self.assertEqual(result.returncode, EXIT_REPORT_ERROR)
+
+    def test_overwrite_flag_allows_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+            report_path = Path(tmp) / "measurement.json"
+            run_cli([cloud_path, "--point-a-index", "0", "--point-b-index", "1", "--report", report_path])
+            result = run_cli(
+                [
+                    cloud_path, "--point-a-index", "0", "--point-b-index", "1",
+                    "--report", report_path, "--overwrite-report",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+
+    def test_refuses_scans_original_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+            report_path = Path(tmp) / "scans" / "original" / "measurement.json"
+            result = run_cli(
+                [cloud_path, "--point-a-index", "0", "--point-b-index", "1", "--report", report_path]
+            )
+            self.assertEqual(result.returncode, EXIT_REPORT_ERROR)
+
+
+class TestPlaneSnapping(unittest.TestCase):
+    def test_incomplete_snap_flags_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cloud_path = Path(tmp) / "cloud.ply"
+            _write_flat_plane_ply(cloud_path)
+            result = run_cli(
+                [
+                    cloud_path, "--point-a-index", "0", "--point-b-index", "1",
+                    "--snap-a-plane-report", "whatever.json",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_ENDPOINT_ERROR)
+
+    def test_valid_projected_snap_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            points = _write_flat_plane_ply(Path(tmp) / "scene.ply")
+            scene_path = Path(tmp) / "scene.ply"
+            plane_cloud_path = Path(tmp) / "plane_00.ply"
+            _write_two_point_ply(plane_cloud_path, points)
+            report_path = Path(tmp) / "report.json"
+            _write_plane_report_json(
+                report_path, str(scene_path), 0, len(points), normal=(0.0, 0.0, 1.0)
+            )
+
+            result = run_cli(
+                [
+                    scene_path,
+                    "--point-a-coordinate", "0,0,100",
+                    "--point-b-index", "0",
+                    "--snap-a-plane-report", report_path,
+                    "--snap-a-plane-cloud", plane_cloud_path,
+                    "--snap-a-plane-index", "0",
+                    "--snap-a-mode", "projected",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertIn("projected", result.stdout)
+            self.assertIn("plane 0", result.stdout)
+
+    def test_valid_nearest_snap_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            points = _write_flat_plane_ply(Path(tmp) / "scene.ply")
+            scene_path = Path(tmp) / "scene.ply"
+            plane_cloud_path = Path(tmp) / "plane_00.ply"
+            _write_two_point_ply(plane_cloud_path, points)
+            report_path = Path(tmp) / "report.json"
+            _write_plane_report_json(
+                report_path, str(scene_path), 0, len(points), normal=(0.0, 0.0, 1.0)
+            )
+
+            result = run_cli(
+                [
+                    scene_path,
+                    "--point-a-coordinate", "0,0,100",
+                    "--point-b-index", "0",
+                    "--snap-a-plane-report", report_path,
+                    "--snap-a-plane-cloud", plane_cloud_path,
+                    "--snap-a-plane-index", "0",
+                    "--snap-a-mode", "nearest",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertIn("nearest", result.stdout)
+            self.assertIn("observed_point", result.stdout)
+
+    def test_source_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            points = _write_flat_plane_ply(Path(tmp) / "scene.ply")
+            scene_path = Path(tmp) / "scene.ply"
+            plane_cloud_path = Path(tmp) / "plane_00.ply"
+            _write_two_point_ply(plane_cloud_path, points)
+            report_path = Path(tmp) / "report.json"
+            _write_plane_report_json(
+                report_path, "a/completely/different/source.ply", 0, len(points), normal=(0.0, 0.0, 1.0)
+            )
+
+            result = run_cli(
+                [
+                    scene_path,
+                    "--point-a-coordinate", "0,0,100",
+                    "--point-b-index", "0",
+                    "--snap-a-plane-report", report_path,
+                    "--snap-a-plane-cloud", plane_cloud_path,
+                    "--snap-a-plane-index", "0",
+                    "--snap-a-mode", "projected",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_SNAP_ERROR)
+
+    def test_inlier_count_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            points = _write_flat_plane_ply(Path(tmp) / "scene.ply")
+            scene_path = Path(tmp) / "scene.ply"
+            plane_cloud_path = Path(tmp) / "plane_00.ply"
+            _write_two_point_ply(plane_cloud_path, points)
+            report_path = Path(tmp) / "report.json"
+            _write_plane_report_json(
+                report_path, str(scene_path), 0, len(points) + 100, normal=(0.0, 0.0, 1.0)
+            )
+
+            result = run_cli(
+                [
+                    scene_path,
+                    "--point-a-coordinate", "0,0,100",
+                    "--point-b-index", "0",
+                    "--snap-a-plane-report", report_path,
+                    "--snap-a-plane-cloud", plane_cloud_path,
+                    "--snap-a-plane-index", "0",
+                    "--snap-a-mode", "projected",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_SNAP_ERROR)
+
+    def test_normal_angle_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            points = _write_flat_plane_ply(Path(tmp) / "scene.ply")
+            scene_path = Path(tmp) / "scene.ply"
+            plane_cloud_path = Path(tmp) / "plane_00.ply"
+            _write_two_point_ply(plane_cloud_path, points)
+            report_path = Path(tmp) / "report.json"
+            _write_plane_report_json(
+                report_path, str(scene_path), 0, len(points), normal=(1.0, 0.0, 0.0)
+            )
+
+            result = run_cli(
+                [
+                    scene_path,
+                    "--point-a-coordinate", "0,0,100",
+                    "--point-b-index", "0",
+                    "--snap-a-plane-report", report_path,
+                    "--snap-a-plane-cloud", plane_cloud_path,
+                    "--snap-a-plane-index", "0",
+                    "--snap-a-mode", "projected",
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_SNAP_ERROR)
+
+
+class TestCliVisualizeFlagRouting(unittest.TestCase):
+    """--visualize must reach Open3D's viewer call. The call itself is
+    monkeypatched so no GUI window actually opens during automated tests."""
+
+    def test_visualize_flag_triggers_draw_geometries_call(self):
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+
+        importlib.reload(cli_measure)
+
+        calls = []
+        original = cli_measure.o3d.visualization.draw_geometries
+        cli_measure.o3d.visualization.draw_geometries = lambda *a, **k: calls.append((a, k))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cloud_path = Path(tmp) / "cloud.ply"
+                _write_two_point_ply(cloud_path, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]])
+                exit_code = cli_measure.run(
+                    [str(cloud_path), "--point-a-index", "0", "--point-b-index", "1", "--visualize"]
+                )
+        finally:
+            cli_measure.o3d.visualization.draw_geometries = original
+
+        self.assertEqual(exit_code, cli_measure.EXIT_OK)
+        self.assertEqual(len(calls), 1)
+        geometries = calls[0][0][0]
+        self.assertEqual(len(geometries), 4)
+
+    def test_visualization_geometries_do_not_mutate_cloud(self):
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+        from measurements.measurement_point import point_from_coordinate
+
+        importlib.reload(cli_measure)
+
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]))
+        before = np.asarray(cloud.points).copy()
+        point_a = point_from_coordinate((0.0, 0.0, 0.0), "a")
+        point_b = point_from_coordinate((1.0, 1.0, 1.0), "b")
+        geometries = cli_measure.build_measurement_visualization_geometries(cloud, point_a, point_b)
+        self.assertEqual(len(geometries), 4)
+        np.testing.assert_array_equal(before, np.asarray(cloud.points))
+
+
+@unittest.skipUnless(
+    REAL_PROCESSED_CLOUD_PATH.exists() and REAL_PLANE_REPORT_PATH.exists() and REAL_PLANE_00_PATH.exists(),
+    "Real Virgin 2/3 output not present locally; skipping real-data integration test.",
+)
+class TestRealScanMeasurement(unittest.TestCase):
+    """Opt-in: run the full CLI against the real processed cloud and the
+    real Virgin 3 plane report/plane cloud. Skips cleanly if not present."""
+
+    def test_real_index_based_measurement(self):
+        result = run_cli(
+            [
+                "scans/processed/barracks_cloud.ply",
+                "--point-a-index", "0",
+                "--point-b-index", "1000",
+            ]
+        )
+        self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+        self.assertIn("Distance:", result.stdout)
+
+    def test_real_snap_to_detected_plane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "measurement.json"
+            result = run_cli(
+                [
+                    "scans/processed/barracks_cloud.ply",
+                    "--point-a-index", "0",
+                    "--point-b-coordinate", "0,0,0",
+                    "--snap-b-plane-report", "scans/processed/barracks_planes.json",
+                    "--snap-b-plane-cloud", "scans/processed/barracks_planes/plane_00.ply",
+                    "--snap-b-plane-index", "0",
+                    "--snap-b-mode", "nearest",
+                    "--report", report_path,
+                ]
+            )
+            self.assertEqual(result.returncode, EXIT_OK, result.stderr)
+            self.assertTrue(report_path.exists())
+            with open(report_path, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data["endpoints"]["point_b"]["provenance"], "observed_point")
+            self.assertEqual(data["endpoints"]["point_b"]["details"]["plane_index"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
