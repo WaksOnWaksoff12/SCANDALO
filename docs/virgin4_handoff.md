@@ -251,26 +251,34 @@ afedd2e  Virgin 4 Stage 4C: Plane snapping with source-correspondence rejection
 1ea90b8  Virgin 4 Stage 4B: Non-mutating Euclidean point-to-point distance engine
 f8ea568  Virgin 4 Stage 4A: Measurement endpoint data structures and provenance
 ```
-**Eight** commits ahead of `origin/main` (still at `8863cba`, confirmed
-via `git fetch` + `git rev-parse` immediately before writing this
-document) — not six. `git status` reports a clean working tree. None
-of the five original Stage 4A–4E commits were amended, rebased, or
-rewritten by any of the three fix commits; each fix landed as its own
-new commit, on top, exactly as instructed throughout this milestone.
-The only untracked-but-ignored files are the real scan, Virgin
-2/3's processed outputs, and this session's Virgin 4 measurement-report
-outputs (§3), all correctly excluded by the existing `.gitignore` — no
-`.gitignore` change was needed. No commit in this milestone touches
-`.venv`, contains a secret/credential, or modifies an original scan
-file.
+**Eight** source/test commits — not six. None of the five original
+Stage 4A–4E commits were amended, rebased, or rewritten by any of the
+three fix commits; each fix landed as its own new commit, on top,
+exactly as instructed throughout this milestone. The only
+untracked-but-ignored files are the real scan, Virgin 2/3's processed
+outputs, and this session's Virgin 4 measurement-report outputs (§3),
+all correctly excluded by the existing `.gitignore` — no `.gitignore`
+change was needed. No commit in this milestone touches `.venv`,
+contains a secret/credential, or modifies an original scan file
+(verified by a pattern scan across every commit's diff before the
+push below).
 
-**Readiness assessment:** all eight commits pass the full 431-test
-suite together (re-run immediately before writing this document, see
-§5), the working tree is clean, and `origin/main` has not moved. Push
-is technically ready whenever the project owner approves it. **Not
-pushed in this session, per explicit instruction** — this document
-itself, once committed, will be a ninth, documentation-only commit,
-also not pushed.
+**Push status: the eight commits above were approved and pushed as a
+clean fast-forward** — `git push origin 8fc4ab7:refs/heads/main`,
+`8863cba..8fc4ab7`, no force used. Confirmed via `git fetch origin
+main` + `git rev-parse origin/main` immediately afterward: `origin/main`
+is exactly `8fc4ab7`, matching local `main` at that point. This
+document was written, and is committed, **after** that push, as
+instructed, so its own commit lands strictly on top and is pushed
+separately — see §9.1.
+
+### 9.1 This document's own commit
+
+This handoff is committed as its own documentation-only commit (no
+source changes), on top of `8fc4ab7`, and pushed in a second, separate
+fast-forward immediately after the source push above was confirmed.
+See the final report delivered to the project owner for this commit's
+exact hash.
 
 ## 10. Proposed Virgin 5 scope (carried forward by explicit instruction)
 
