@@ -470,6 +470,110 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
         # background + sphere_a + sphere_b + label (no cylinder).
         self.assertEqual(len(geometries), 4)
 
+    def test_label_color_contrasts_with_default_white_background(self):
+        # Fixed after a visibility review: Open3D's legacy viewer defaults
+        # its background to pure white -- a white label was invisible by
+        # construction. The label color must not be white (or any other
+        # color equal to the viewer's default background).
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+
+        importlib.reload(cli_measure)
+
+        default_background = o3d.visualization.RenderOption().background_color
+        self.assertNotEqual(tuple(cli_measure._LABEL_COLOR), tuple(default_background))
+
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(np.array([[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]]))
+        from measurements.measurement_point import point_from_coordinate
+
+        point_a = point_from_coordinate((0.0, 0.0, 0.0), "a")
+        point_b = point_from_coordinate((3.0, 4.0, 0.0), "b")
+        geometries = cli_measure.build_measurement_visualization_geometries(
+            cloud, point_a, point_b, 5.0, "unverified"
+        )
+        label = geometries[-1]
+        self.assertTrue(label.has_vertex_colors())
+        colors = np.asarray(label.vertex_colors)
+        np.testing.assert_allclose(colors[0], cli_measure._LABEL_COLOR)
+        self.assertFalse(np.allclose(colors[0], default_background))
+
+    def test_label_height_independent_of_text_length(self):
+        # Fixed after a visibility review: create_text()'s raw output has
+        # a FIXED per-character height but a width that grows with the
+        # string -- scaling by the mesh's own bounding-box diagonal (the
+        # earlier, buggy approach) let a long string's width shrink the
+        # effective rendered height to a sliver. Scaling by height
+        # directly must keep the rendered height constant regardless of
+        # how long the distance/units string is.
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+
+        importlib.reload(cli_measure)
+
+        short_label = cli_measure._build_distance_label_mesh("5", 0.2, np.array([0.0, 0.0, 0.0]))
+        long_label = cli_measure._build_distance_label_mesh(
+            "2.9076683557878584 (unverified)", 0.2, np.array([0.0, 0.0, 0.0])
+        )
+
+        def _height(mesh):
+            bbox = mesh.get_axis_aligned_bounding_box()
+            return float(np.asarray(bbox.get_max_bound())[1] - np.asarray(bbox.get_min_bound())[1])
+
+        self.assertAlmostEqual(_height(short_label), 0.2, places=6)
+        self.assertAlmostEqual(_height(long_label), 0.2, places=6)
+        # The long string must still be wider than the short one -- the
+        # fix constrains height, not the whole label to a fixed box.
+        short_bbox = short_label.get_axis_aligned_bounding_box()
+        long_bbox = long_label.get_axis_aligned_bounding_box()
+        short_width = float(
+            np.asarray(short_bbox.get_max_bound())[0] - np.asarray(short_bbox.get_min_bound())[0]
+        )
+        long_width = float(
+            np.asarray(long_bbox.get_max_bound())[0] - np.asarray(long_bbox.get_min_bound())[0]
+        )
+        self.assertGreater(long_width, short_width)
+
+    def test_real_scan_label_height_is_a_reasonable_fraction_of_scene(self):
+        # Direct reproduction of the real bug: against the actual
+        # barracks scan, the pre-fix label height came out to roughly
+        # 0.0011 x the cloud's own bounding-box diagonal (about 16x
+        # smaller than the intended 0.02 fraction) because scaling used
+        # the label's full bounding-box diagonal instead of its fixed
+        # per-character height. This must now match the intended
+        # fraction closely.
+        if not REAL_PROCESSED_CLOUD_PATH.exists():
+            self.skipTest("Real processed point cloud not present locally.")
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+        from measurements.measurement_point import point_from_coordinate
+
+        importlib.reload(cli_measure)
+
+        real_cloud = o3d.io.read_point_cloud(str(REAL_PROCESSED_CLOUD_PATH))
+        bbox = real_cloud.get_axis_aligned_bounding_box()
+        diagonal = float(
+            np.linalg.norm(np.asarray(bbox.get_max_bound()) - np.asarray(bbox.get_min_bound()))
+        )
+        points = np.asarray(real_cloud.points)
+        point_a = point_from_coordinate(tuple(float(v) for v in points[0]), "a")
+        point_b = point_from_coordinate(tuple(float(v) for v in points[1000]), "b")
+        distance = float(np.linalg.norm(np.array(point_a.coordinate) - np.array(point_b.coordinate)))
+
+        geometries = cli_measure.build_measurement_visualization_geometries(
+            real_cloud, point_a, point_b, distance, "unverified"
+        )
+        label = geometries[-1]
+        label_bbox = label.get_axis_aligned_bounding_box()
+        label_height = float(
+            np.asarray(label_bbox.get_max_bound())[1] - np.asarray(label_bbox.get_min_bound())[1]
+        )
+        expected_height = diagonal * cli_measure._LABEL_HEIGHT_FRACTION_OF_DIAGONAL
+        self.assertAlmostEqual(label_height, expected_height, places=6)
+        # Sanity bound: the label must not be a barely-visible sliver
+        # relative to the whole scene (the original bug's symptom).
+        self.assertGreater(label_height / diagonal, 0.005)
+
 
 @unittest.skipUnless(
     REAL_PROCESSED_CLOUD_PATH.exists() and REAL_PLANE_REPORT_PATH.exists() and REAL_PLANE_00_PATH.exists(),

@@ -122,15 +122,25 @@ EXIT_REPORT_ERROR = 4
 _POINT_A_COLOR = (0.90, 0.10, 0.10)
 _POINT_B_COLOR = (0.10, 0.40, 0.90)
 _SEGMENT_COLOR = (0.95, 0.80, 0.10)
-_LABEL_COLOR = (1.0, 1.0, 1.0)
+# Fixed after a visibility review: Open3D's legacy viewer defaults its
+# background to pure white (RenderOption().background_color == [1, 1, 1]
+# -- confirmed by direct inspection). A white label was therefore
+# invisible against that background by construction, regardless of its
+# size or placement. Black gives strong contrast against both the white
+# default background and the light-gray point-cloud backdrop below.
+_LABEL_COLOR = (0.0, 0.0, 0.0)
 _BACKGROUND_COLOR = (0.75, 0.75, 0.75)
 _SPHERE_RADIUS_FRACTION_OF_DIAGONAL = 0.01
 _MIN_SPHERE_RADIUS = 1e-6
 _CYLINDER_RADIUS_FRACTION_OF_DIAGONAL = 0.003
 _MIN_CYLINDER_RADIUS = 1e-6
 _ZERO_LENGTH_EPSILON = 1e-9
-_LABEL_SIZE_FRACTION_OF_DIAGONAL = 0.02
-_MIN_LABEL_SIZE = 1e-6
+# This is the rendered HEIGHT of one row of label text (a fraction of
+# the cloud's own bounding-box diagonal) -- NOT the overall label
+# bounding-box size. See _build_distance_label_mesh()'s docstring for
+# why that distinction matters.
+_LABEL_HEIGHT_FRACTION_OF_DIAGONAL = 0.02
+_MIN_LABEL_HEIGHT = 1e-6
 _LABEL_OFFSET_FRACTION_OF_DIAGONAL = 0.015
 
 
@@ -290,24 +300,44 @@ def _perpendicular_offset_direction(direction: np.ndarray) -> np.ndarray:
     return perpendicular / norm
 
 
-def _build_distance_label_mesh(text: str, size: float, position: np.ndarray):
-    """A legacy-renderable 3D text mesh reading `text`, scaled to about
-    `size` across and translated to `position`. Built via
+def _build_distance_label_mesh(text: str, target_height: float, position: np.ndarray):
+    """A legacy-renderable 3D text mesh reading `text`, scaled so one row
+    of its characters is `target_height` tall, and translated to
+    `position`. Built via
     o3d.t.geometry.TriangleMesh.create_text(...).to_legacy() -- this uses
     the ordinary (tensor) triangle-mesh API but the RESULT is converted
     to a plain legacy TriangleMesh and rendered through the same legacy
     OpenGL path as the rest of the scene. It is NOT the Filament /
     OffscreenRenderer path (confirmed non-functional on this machine --
     see Virgin 1's handoff), so using it here does not reintroduce that
-    problem. The label is a static mesh, not a camera-facing billboard."""
+    problem. The label is a static mesh, not a camera-facing billboard --
+    by default it lies in the world XY plane, facing the same direction
+    Open3D's own default camera looks from (confirmed by inspecting a
+    fresh Visualizer's default camera extrinsic: it looks along -Z), so
+    it reads face-on from that default view without needing a rotation.
+
+    IMPORTANT (found during a visibility review, Virgin 4): create_text's
+    raw output is NOT cubic -- its width (local X) grows with the length
+    of `text`, but its height (local Y) is a FIXED per-character value
+    independent of string length (confirmed by direct inspection: an
+    11-character string and a 1-character string both measured ~10-11
+    units tall, but 7 and 194 units wide respectively). Scaling the whole
+    mesh by its own bounding-box DIAGONAL -- as an earlier version of
+    this function did -- lets a long string's width dominate that
+    diagonal, which then shrinks the rendered character HEIGHT to a tiny
+    fraction of what was intended (observed: ~16x too small against the
+    real barracks scan, i.e. a label that was technically rendered but
+    practically invisible). Scaling by the raw mesh's own Y-extent
+    instead keeps character height exactly at `target_height` regardless
+    of how long the distance/units string is."""
     label_mesh = o3d.t.geometry.TriangleMesh.create_text(text, depth=1).to_legacy()
     label_bbox = label_mesh.get_axis_aligned_bounding_box()
-    label_diagonal = float(
-        np.linalg.norm(np.asarray(label_bbox.get_max_bound()) - np.asarray(label_bbox.get_min_bound()))
+    raw_height = float(
+        np.asarray(label_bbox.get_max_bound())[1] - np.asarray(label_bbox.get_min_bound())[1]
     )
     label_mesh.translate(-label_bbox.get_center())
-    if label_diagonal > 1e-12:
-        label_mesh.scale(size / label_diagonal, center=(0.0, 0.0, 0.0))
+    if raw_height > 1e-12:
+        label_mesh.scale(target_height / raw_height, center=(0.0, 0.0, 0.0))
     label_mesh.translate(position)
     label_mesh.paint_uniform_color(_LABEL_COLOR)
     label_mesh.compute_vertex_normals()
@@ -318,10 +348,10 @@ def build_measurement_visualization_geometries(cloud, point_a, point_b, distance
     """Copies only -- never mutates `cloud` or either endpoint. Returns
     [background_cloud, sphere_at_a (red), sphere_at_b (blue),
     (connecting cylinder (yellow), if the two endpoints differ),
-    distance+units text label (white)].
+    distance+units text label (black)].
 
-    Sphere radius, cylinder radius, and label size are each a fixed
-    fraction of the cloud's own bounding-box diagonal purely for
+    Sphere radius, cylinder radius, and label character height are each
+    a fixed fraction of the cloud's own bounding-box diagonal purely for
     on-screen legibility -- not a measurement and not a claim about
     physical scale. If the two endpoints coincide (a zero-length
     measurement), the cylinder is omitted (there is no A->B direction to
@@ -368,11 +398,11 @@ def build_measurement_visualization_geometries(cloud, point_a, point_b, distance
         # guessing one.
         label_offset_direction = np.array([0.0, 0.0, 1.0])
 
-    label_size = max(diagonal * _LABEL_SIZE_FRACTION_OF_DIAGONAL, _MIN_LABEL_SIZE)
-    label_offset = max(diagonal * _LABEL_OFFSET_FRACTION_OF_DIAGONAL, label_size)
+    label_height = max(diagonal * _LABEL_HEIGHT_FRACTION_OF_DIAGONAL, _MIN_LABEL_HEIGHT)
+    label_offset = max(diagonal * _LABEL_OFFSET_FRACTION_OF_DIAGONAL, label_height)
     label_position = midpoint + label_offset_direction * label_offset
     label_text = f"{distance:.6g} ({coordinate_units})"
-    label_mesh = _build_distance_label_mesh(label_text, label_size, label_position)
+    label_mesh = _build_distance_label_mesh(label_text, label_height, label_position)
     geometries.append(label_mesh)
 
     return geometries
