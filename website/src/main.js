@@ -8,6 +8,7 @@ import { formatDistanceLabel, formatMeasurementSummaryLines } from "./labelForma
 const statusEl = document.getElementById("status-bar");
 const selectionInfoEl = document.getElementById("selection-info");
 const resetButton = document.getElementById("reset-view-button");
+const scanSelectEl = document.getElementById("scan-select");
 const container = document.getElementById("viewer-container");
 
 function setStatus(message, isError = false) {
@@ -38,18 +39,27 @@ function renderSelectionError(message) {
   selectionInfoEl.classList.add("error");
 }
 
+/** Disables the controls a user could otherwise use to start a second,
+ * overlapping load (switching scans, or resetting the view before
+ * anything has loaded) while one is already in flight. */
+function setControlsBusy(busy) {
+  resetButton.disabled = busy || !viewer.getBoundingBox();
+  scanSelectEl.disabled = busy || scanSelectEl.options.length === 0;
+}
+
 let selection = emptySelection();
 let currentScanName = null;
 // Guards against a stale measurement response winning a race against a
 // newer selection -- e.g. the user picks A, B (triggering a measure
-// call), then immediately starts a fresh selection before that call
-// resolves. Only the response matching the CURRENT request token is
-// ever applied to the viewer/UI.
+// call), then immediately starts a fresh selection, or switches scans,
+// before that call resolves. Only the response matching the CURRENT
+// request token is ever applied to the viewer/UI.
 let measurementRequestToken = 0;
 
 const viewer = new ScanViewer(container);
-resetButton.disabled = true;
+setControlsBusy(true);
 resetButton.addEventListener("click", () => viewer.resetView());
+scanSelectEl.addEventListener("change", () => loadScan(scanSelectEl.value));
 
 async function runMeasurement() {
   const thisToken = ++measurementRequestToken;
@@ -59,11 +69,11 @@ async function runMeasurement() {
   try {
     report = await measureScan(currentScanName, selection.a, selection.b);
   } catch (err) {
-    if (thisToken !== measurementRequestToken) return; // superseded by a newer pick
+    if (thisToken !== measurementRequestToken) return; // superseded by a newer pick/scan switch
     renderSelectionError(describeError(err, "measure"));
     return;
   }
-  if (thisToken !== measurementRequestToken) return; // superseded by a newer pick
+  if (thisToken !== measurementRequestToken) return; // superseded by a newer pick/scan switch
 
   viewer.showMeasurementSegment(selection.a, selection.b);
   viewer.showMeasurementLabel(selection.a, selection.b, formatDistanceLabel(report));
@@ -91,6 +101,41 @@ viewer.onPointClicked = (pickedIndex) => {
   }
 };
 
+/** Loads `scanName` into the viewer, resetting selection/measurement
+ * state. Shared by the initial autoload and the scan selector's change
+ * handler so both paths behave identically. */
+async function loadScan(scanName) {
+  measurementRequestToken += 1; // invalidate any in-flight measurement from a prior scan
+  setControlsBusy(true);
+  setStatus(`Loading scan '${scanName}'...`);
+
+  let buffer;
+  try {
+    buffer = await fetchScanArrayBuffer(scanName);
+  } catch (err) {
+    setStatus(describeError(err, `load scan '${scanName}'`), true);
+    setControlsBusy(false);
+    return;
+  }
+
+  viewer.loadFromArrayBuffer(buffer);
+  currentScanName = scanName;
+  selection = emptySelection();
+  renderSelection();
+  setStatus(`Scan: ${scanName} (coordinate units: unverified)`);
+  setControlsBusy(false);
+}
+
+function populateScanSelect(scans) {
+  scanSelectEl.innerHTML = "";
+  for (const scan of scans) {
+    const option = document.createElement("option");
+    option.value = scan.name;
+    option.textContent = scan.name;
+    scanSelectEl.appendChild(option);
+  }
+}
+
 async function init() {
   setStatus("Loading available scans...");
 
@@ -111,22 +156,9 @@ async function init() {
     return;
   }
 
-  setStatus(`Loading scan '${defaultScan}'...`);
-  let buffer;
-  try {
-    buffer = await fetchScanArrayBuffer(defaultScan);
-  } catch (err) {
-    setStatus(describeError(err, `load scan '${defaultScan}'`), true);
-    return;
-  }
-
-  viewer.loadFromArrayBuffer(buffer);
-  resetButton.disabled = false;
-  currentScanName = defaultScan;
-  selection = emptySelection();
-  measurementRequestToken += 1;
-  renderSelection();
-  setStatus(`Scan: ${defaultScan} (coordinate units: unverified)`);
+  populateScanSelect(scans);
+  scanSelectEl.value = defaultScan;
+  await loadScan(defaultScan);
 }
 
 init();

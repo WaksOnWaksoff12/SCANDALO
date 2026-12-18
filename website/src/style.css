@@ -85,7 +85,8 @@ html, body {
   gap: 8px;
 }
 
-.toolbar button {
+.toolbar button,
+.toolbar select {
   padding: 8px 14px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.25);
@@ -95,11 +96,21 @@ html, body {
   cursor: pointer;
 }
 
-.toolbar button:hover {
+.toolbar select {
+  max-width: 220px;
+}
+
+.toolbar button:hover,
+.toolbar select:hover {
   background: rgba(60, 60, 66, 0.95);
 }
 
-.toolbar button:disabled {
+.toolbar button:disabled,
+.toolbar select:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.toolbar select:empty {
+  display: none;
 }
