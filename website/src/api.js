@@ -87,3 +87,40 @@ export async function measureScan(scanName, pointAIndex, pointBIndex) {
   }
   return response.json();
 }
+
+/**
+ * Fetches the Virgin 6 precomputed dimension-candidate report for
+ * `scanName` (GET /api/scans/<name>/dimension-candidates). Every
+ * number in the result was already computed server-side by
+ * backend/geometry/dimension_candidates.py; this function only sends
+ * the request and returns whatever JSON comes back, unmodified. The
+ * backend may legitimately have no report for this scan (HTTP 404, no
+ * candidates were ever generated) or may refuse a stale one (HTTP 409,
+ * see web/dimension_routes.py) -- both surface as an ApiError with a
+ * human-readable `description`, which the caller (main.js) is
+ * responsible for presenting; this function draws no distinction
+ * between them beyond that message.
+ * @returns {Promise<object>} the full DimensionCandidateReport.to_dict() shape.
+ */
+export async function fetchDimensionCandidates(scanName) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/scans/${encodeURIComponent(scanName)}/dimension-candidates`);
+  } catch (networkError) {
+    throw new ApiError(
+      `Could not reach the backend API to load dimension candidates. (${networkError.message})`,
+      null,
+    );
+  }
+  if (!response.ok) {
+    let description = `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      if (body?.description) description = body.description;
+    } catch {
+      // Response body wasn't JSON -- fall back to the plain HTTP status.
+    }
+    throw new ApiError(`Could not load dimension candidates: ${description}`, response.status);
+  }
+  return response.json();
+}

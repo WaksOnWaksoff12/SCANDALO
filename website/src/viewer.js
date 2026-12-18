@@ -46,6 +46,19 @@ const SEGMENT_RADIUS_FRACTION_OF_DIAGONAL = 0.003;
 const MIN_SEGMENT_RADIUS = 1e-6;
 const CYLINDER_LOCAL_AXIS = new THREE.Vector3(0, 1, 0);
 
+// Virgin 6, Stage 6E: automatic dimension-candidate overlay. Deliberately
+// a different palette from the manual ruler's above (red/blue markers,
+// yellow segment) -- the approved requirement is that an automatic
+// candidate must be visually distinguishable from a manual measurement
+// at a glance. Same green/teal pair cli_detect_dimensions.py's own
+// --visualize debug preview already uses, so the two tools read
+// consistently to the project owner.
+const CANDIDATE_ENDPOINT_COLOR = 0x26d973;
+const CANDIDATE_SEGMENT_COLOR = 0x26b3d9;
+const CANDIDATE_ENDPOINT_RADIUS_FRACTION_OF_DIAGONAL = 0.01;
+const CANDIDATE_SEGMENT_RADIUS_FRACTION_OF_DIAGONAL = 0.004;
+const MIN_CANDIDATE_RADIUS = 1e-6;
+
 export class ScanViewer {
   constructor(container) {
     this.container = container;
@@ -89,6 +102,13 @@ export class ScanViewer {
     this._markers = { a: null, b: null };
     this._measurementSegment = null;
     this._measurementLabel = null;
+    // Stage 6E: one Group holding every candidate's endpoint spheres,
+    // connecting cylinder, and CSS2D label -- built once per fetched
+    // report (showDimensionCandidates) and only ever toggled visible/
+    // hidden afterward (setDimensionCandidatesVisible), so the toggle
+    // checkbox in main.js is instant and never re-fetches or rebuilds.
+    this._dimensionCandidateGroup = null;
+    this._dimensionCandidateLabels = [];
 
     // Stage 5C: mouse-based point picking. `onPointClicked` is a public
     // callback the consumer (main.js) sets to react to a completed
@@ -177,6 +197,7 @@ export class ScanViewer {
 
     this.clearMarkers();
     this.clearMeasurementVisuals();
+    this.clearDimensionCandidates();
     this._clearCurrentPointCloud();
 
     const material = new THREE.PointsMaterial({
@@ -405,6 +426,105 @@ export class ScanViewer {
     this._clearMeasurementLabel();
   }
 
+  /**
+   * Builds the Virgin 6 automatic dimension-candidate overlay from
+   * `candidates` (report.candidates -- see dimensionOverlay.js for the
+   * expected shape), replacing any previous overlay. For each accepted
+   * candidate: two small spheres at its constructed endpoints, a
+   * connecting cylinder, and a text label at the midpoint -- all in the
+   * CANDIDATE_* palette above, never the manual ruler's colors. Every
+   * coordinate here is read directly from the candidate's own
+   * `endpoint_a`/`endpoint_b.coordinate` fields (server-computed,
+   * algorithmically-constructed geometry -- see the backend report's own
+   * `notes`); this method performs no geometric computation of its own,
+   * only Three.js scene-object construction. `labelTextFor(candidate)`
+   * is supplied by the caller (main.js), which owns formatting (see
+   * dimensionOverlay.js), matching how showMeasurementLabel already
+   * delegates its text.
+   */
+  showDimensionCandidates(candidates, labelTextFor) {
+    this.clearDimensionCandidates();
+    if (!candidates || candidates.length === 0) return;
+
+    const size = new THREE.Vector3();
+    const diagonal = this._currentBoundingBox ? this._currentBoundingBox.getSize(size).length() : 1;
+    const endpointRadius = Math.max(
+      diagonal * CANDIDATE_ENDPOINT_RADIUS_FRACTION_OF_DIAGONAL,
+      MIN_CANDIDATE_RADIUS,
+    );
+    const segmentRadius = Math.max(
+      diagonal * CANDIDATE_SEGMENT_RADIUS_FRACTION_OF_DIAGONAL,
+      MIN_CANDIDATE_RADIUS,
+    );
+
+    const group = new THREE.Group();
+    const sphereGeometry = new THREE.SphereGeometry(endpointRadius, 16, 16);
+    const sphereMaterial = new THREE.MeshBasicMaterial({ color: CANDIDATE_ENDPOINT_COLOR });
+    const cylinderMaterial = new THREE.MeshBasicMaterial({ color: CANDIDATE_SEGMENT_COLOR });
+
+    for (const candidate of candidates) {
+      const a = new THREE.Vector3(...candidate.endpoint_a.coordinate);
+      const b = new THREE.Vector3(...candidate.endpoint_b.coordinate);
+
+      const sphereA = new THREE.Mesh(sphereGeometry, sphereMaterial);
+      sphereA.position.copy(a);
+      group.add(sphereA);
+
+      const sphereB = new THREE.Mesh(sphereGeometry, sphereMaterial);
+      sphereB.position.copy(b);
+      group.add(sphereB);
+
+      const segmentVector = new THREE.Vector3().subVectors(b, a);
+      const length = segmentVector.length();
+      if (length >= 1e-9) {
+        const cylinderGeometry = new THREE.CylinderGeometry(segmentRadius, segmentRadius, length, 12);
+        const cylinder = new THREE.Mesh(cylinderGeometry, cylinderMaterial);
+        cylinder.position.addVectors(a, b).multiplyScalar(0.5);
+        cylinder.quaternion.setFromUnitVectors(CYLINDER_LOCAL_AXIS, segmentVector.normalize());
+        group.add(cylinder);
+      }
+
+      if (labelTextFor) {
+        const div = document.createElement("div");
+        div.className = "dimension-candidate-label";
+        div.textContent = labelTextFor(candidate);
+        const labelObject = new CSS2DObject(div);
+        labelObject.position.addVectors(a, b).multiplyScalar(0.5);
+        group.add(labelObject);
+        this._dimensionCandidateLabels.push(labelObject);
+      }
+    }
+
+    // Shared geometry/materials across every candidate -- tag them on
+    // the group itself so clearDimensionCandidates() disposes each
+    // exactly once rather than once per mesh that references it.
+    group.userData.sharedResources = [sphereGeometry, sphereMaterial, cylinderMaterial];
+    this.scene.add(group);
+    this._dimensionCandidateGroup = group;
+  }
+
+  /** Shows or hides the already-built overlay without rebuilding it --
+   * the toggle checkbox in main.js calls this, never showDimensionCandidates
+   * again, once a report has been loaded for the current scan. */
+  setDimensionCandidatesVisible(visible) {
+    if (this._dimensionCandidateGroup) this._dimensionCandidateGroup.visible = visible;
+  }
+
+  clearDimensionCandidates() {
+    if (!this._dimensionCandidateGroup) return;
+    this.scene.remove(this._dimensionCandidateGroup);
+    for (const child of this._dimensionCandidateGroup.children) {
+      if (child.geometry && !this._dimensionCandidateGroup.userData.sharedResources.includes(child.geometry)) {
+        child.geometry.dispose();
+      }
+    }
+    for (const resource of this._dimensionCandidateGroup.userData.sharedResources ?? []) {
+      resource.dispose();
+    }
+    this._dimensionCandidateGroup = null;
+    this._dimensionCandidateLabels = [];
+  }
+
   dispose() {
     this._disposed = true;
     if (this._rafHandle !== null) cancelAnimationFrame(this._rafHandle);
@@ -413,6 +533,7 @@ export class ScanViewer {
     this.renderer.domElement.removeEventListener("pointerup", this._onPointerUp);
     this.clearMarkers();
     this.clearMeasurementVisuals();
+    this.clearDimensionCandidates();
     this._clearCurrentPointCloud();
     this.controls.dispose();
     this.renderer.dispose();

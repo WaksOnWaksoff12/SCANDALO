@@ -1,15 +1,25 @@
 import "./style.css";
 import { ScanViewer } from "./viewer.js";
-import { listScans, fetchScanArrayBuffer, measureScan, ApiError } from "./api.js";
+import { listScans, fetchScanArrayBuffer, measureScan, fetchDimensionCandidates, ApiError } from "./api.js";
 import { pickDefaultScan } from "./scanSelection.js";
 import { emptySelection, isComplete, nextSelectionState } from "./selectionState.js";
 import { formatDistanceLabel, formatMeasurementSummaryLines } from "./labelFormat.js";
+import {
+  formatCandidateSeparationLabel,
+  formatCandidatesSummaryLine,
+  formatCandidateEvidenceLines,
+  formatRejectedPairLines,
+  listAcceptedCandidates,
+  listRejectedPairs,
+} from "./dimensionOverlay.js";
 
 const statusEl = document.getElementById("status-bar");
 const selectionInfoEl = document.getElementById("selection-info");
 const resetButton = document.getElementById("reset-view-button");
 const scanSelectEl = document.getElementById("scan-select");
 const container = document.getElementById("viewer-container");
+const dimensionOverlayToggleEl = document.getElementById("dimension-overlay-toggle");
+const dimensionEvidencePanelEl = document.getElementById("dimension-evidence-panel");
 
 function setStatus(message, isError = false) {
   statusEl.textContent = message;
@@ -45,21 +55,57 @@ function renderSelectionError(message) {
 function setControlsBusy(busy) {
   resetButton.disabled = busy || !viewer.getBoundingBox();
   scanSelectEl.disabled = busy || scanSelectEl.options.length === 0;
+  dimensionOverlayToggleEl.disabled = busy || dimensionCandidatesReport === null;
+}
+
+/**
+ * Renders the Virgin 6 evidence panel for `report` (or clears it, for
+ * `report === null` -- no report available / fetch failed for the
+ * current scan, same as `message` alone). Shows the approved evidence:
+ * which plane pairs were accepted and why, which were rejected and
+ * why, and every one of the report's own standing notes (never
+ * silently dropped -- see dimension_candidate_report.py).
+ */
+function renderDimensionEvidence(report, message = null) {
+  if (!report) {
+    dimensionEvidencePanelEl.textContent = message ?? "";
+    return;
+  }
+
+  const lines = [formatCandidatesSummaryLine(report), ""];
+  for (const candidate of listAcceptedCandidates(report)) {
+    lines.push(...formatCandidateEvidenceLines(candidate, report), "");
+  }
+  for (const rejectedPair of listRejectedPairs(report)) {
+    lines.push(...formatRejectedPairLines(rejectedPair));
+  }
+  lines.push("", ...report.notes.map((note) => `Note: ${note}`));
+  dimensionEvidencePanelEl.textContent = lines.join("\n");
 }
 
 let selection = emptySelection();
 let currentScanName = null;
+let dimensionCandidatesReport = null;
 // Guards against a stale measurement response winning a race against a
 // newer selection -- e.g. the user picks A, B (triggering a measure
 // call), then immediately starts a fresh selection, or switches scans,
 // before that call resolves. Only the response matching the CURRENT
 // request token is ever applied to the viewer/UI.
 let measurementRequestToken = 0;
+// Same race-guard pattern as measurementRequestToken, for the Virgin 6
+// dimension-candidates fetch -- switching scans quickly must never let
+// an older scan's candidates (or its "unavailable" message) win against
+// a newer scan's.
+let dimensionCandidatesRequestToken = 0;
 
 const viewer = new ScanViewer(container);
 setControlsBusy(true);
 resetButton.addEventListener("click", () => viewer.resetView());
 scanSelectEl.addEventListener("change", () => loadScan(scanSelectEl.value));
+dimensionOverlayToggleEl.addEventListener("change", () => {
+  viewer.setDimensionCandidatesVisible(dimensionOverlayToggleEl.checked);
+  renderDimensionEvidence(dimensionOverlayToggleEl.checked ? dimensionCandidatesReport : null);
+});
 
 async function runMeasurement() {
   const thisToken = ++measurementRequestToken;
@@ -106,6 +152,7 @@ viewer.onPointClicked = (pickedIndex) => {
  * handler so both paths behave identically. */
 async function loadScan(scanName) {
   measurementRequestToken += 1; // invalidate any in-flight measurement from a prior scan
+  dimensionCandidatesRequestToken += 1; // invalidate any in-flight candidates fetch from a prior scan
   setControlsBusy(true);
   setStatus(`Loading scan '${scanName}'...`);
 
@@ -118,11 +165,50 @@ async function loadScan(scanName) {
     return;
   }
 
-  viewer.loadFromArrayBuffer(buffer);
+  viewer.loadFromArrayBuffer(buffer); // also clears any previous scan's dimension-candidate overlay
   currentScanName = scanName;
   selection = emptySelection();
   renderSelection();
   setStatus(`Scan: ${scanName} (coordinate units: unverified)`);
+
+  dimensionCandidatesReport = null;
+  dimensionOverlayToggleEl.checked = false;
+  renderDimensionEvidence(null);
+  setControlsBusy(false);
+
+  loadDimensionCandidates(scanName);
+}
+
+/**
+ * Fetches the Virgin 6 precomputed dimension-candidate report for
+ * `scanName` and, if it is still the current scan by the time the
+ * request resolves, builds the (initially hidden) overlay and enables
+ * its toggle. A scan with no report yet (never generated), or whose
+ * report the backend rejected as stale, is NOT an error for the manual
+ * ruler -- the toggle simply stays disabled and the evidence panel
+ * explains why; every other part of the viewer keeps working exactly
+ * as before Virgin 6.
+ */
+async function loadDimensionCandidates(scanName) {
+  const thisToken = dimensionCandidatesRequestToken;
+
+  let report;
+  try {
+    report = await fetchDimensionCandidates(scanName);
+  } catch (err) {
+    if (thisToken !== dimensionCandidatesRequestToken) return; // superseded by a newer scan switch
+    const message = err instanceof ApiError ? err.message : (err?.message ?? String(err));
+    renderDimensionEvidence(null, message);
+    setControlsBusy(false);
+    return;
+  }
+  if (thisToken !== dimensionCandidatesRequestToken) return; // superseded by a newer scan switch
+
+  dimensionCandidatesReport = report;
+  viewer.showDimensionCandidates(listAcceptedCandidates(report), (candidate) =>
+    formatCandidateSeparationLabel(candidate, report),
+  );
+  viewer.setDimensionCandidatesVisible(dimensionOverlayToggleEl.checked);
   setControlsBusy(false);
 }
 
