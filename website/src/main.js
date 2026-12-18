@@ -5,6 +5,8 @@ import { pickDefaultScan } from "./scanSelection.js";
 import { emptySelection, isComplete, nextSelectionState } from "./selectionState.js";
 import { formatDistanceLabel, formatMeasurementSummaryLines } from "./labelFormat.js";
 import {
+  candidateSelectOptions,
+  findCandidateByKey,
   formatCandidateSeparationLabel,
   formatCandidatesSummaryLine,
   formatCandidateEvidenceLines,
@@ -13,12 +15,15 @@ import {
   listRejectedPairs,
 } from "./dimensionOverlay.js";
 
+const ALL_DIMENSION_CANDIDATES = "all";
+
 const statusEl = document.getElementById("status-bar");
 const selectionInfoEl = document.getElementById("selection-info");
 const resetButton = document.getElementById("reset-view-button");
 const scanSelectEl = document.getElementById("scan-select");
 const container = document.getElementById("viewer-container");
 const dimensionOverlayToggleEl = document.getElementById("dimension-overlay-toggle");
+const dimensionCandidateSelectEl = document.getElementById("dimension-candidate-select");
 const dimensionEvidencePanelEl = document.getElementById("dimension-evidence-panel");
 
 function setStatus(message, isError = false) {
@@ -56,36 +61,136 @@ function setControlsBusy(busy) {
   resetButton.disabled = busy || !viewer.getBoundingBox();
   scanSelectEl.disabled = busy || scanSelectEl.options.length === 0;
   dimensionOverlayToggleEl.disabled = busy || dimensionCandidatesReport === null;
+  dimensionCandidateSelectEl.disabled = busy || dimensionCandidatesReport === null;
+}
+
+function clearChildren(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function appendTextDiv(parent, className, text) {
+  const div = document.createElement("div");
+  div.className = className;
+  div.textContent = text;
+  parent.appendChild(div);
+  return div;
+}
+
+/** Builds a collapsed-by-default `<details>` block (UI fix: the full
+ * rejection log / notes list must never occupy viewer space by
+ * default -- see the project owner's manual review). */
+function appendCollapsibleSection(parent, className, summaryText, bodyText) {
+  const details = document.createElement("details");
+  details.className = className;
+  const summary = document.createElement("summary");
+  summary.textContent = summaryText;
+  details.appendChild(summary);
+  const body = document.createElement("div");
+  body.textContent = bodyText;
+  details.appendChild(body);
+  parent.appendChild(details);
+  return details;
 }
 
 /**
  * Renders the Virgin 6 evidence panel for `report` (or clears it, for
  * `report === null` -- no report available / fetch failed for the
- * current scan, same as `message` alone). Shows the approved evidence:
- * which plane pairs were accepted and why, which were rejected and
- * why, and every one of the report's own standing notes (never
- * silently dropped -- see dimension_candidate_report.py).
+ * current scan, same as `message` alone). `selectedKey` is either
+ * ALL_DIMENSION_CANDIDATES (show every accepted candidate's evidence,
+ * stacked) or one candidate's key (show only that candidate's
+ * evidence, clearly headed by its two plane IDs -- per the project
+ * owner's request). The rejection log and the report's own standing
+ * notes are always available but collapsed by default, so they never
+ * have to occupy viewer space.
  */
-function renderDimensionEvidence(report, message = null) {
+function renderDimensionEvidence(report, selectedKey, message = null) {
+  clearChildren(dimensionEvidencePanelEl);
   if (!report) {
-    dimensionEvidencePanelEl.textContent = message ?? "";
+    if (message) dimensionEvidencePanelEl.textContent = message;
     return;
   }
 
-  const lines = [formatCandidatesSummaryLine(report), ""];
-  for (const candidate of listAcceptedCandidates(report)) {
-    lines.push(...formatCandidateEvidenceLines(candidate, report), "");
+  appendTextDiv(dimensionEvidencePanelEl, "dimension-evidence-summary", formatCandidatesSummaryLine(report));
+
+  const selectedCandidate =
+    selectedKey === ALL_DIMENSION_CANDIDATES ? null : findCandidateByKey(report, selectedKey);
+  const candidatesToShow = selectedCandidate ? [selectedCandidate] : listAcceptedCandidates(report);
+
+  if (selectedCandidate) {
+    appendTextDiv(
+      dimensionEvidencePanelEl,
+      "dimension-evidence-selected-heading",
+      `Selected: planes ${selectedCandidate.plane_index_a} <-> ${selectedCandidate.plane_index_b}`,
+    );
   }
-  for (const rejectedPair of listRejectedPairs(report)) {
-    lines.push(...formatRejectedPairLines(rejectedPair));
+  for (const candidate of candidatesToShow) {
+    appendTextDiv(
+      dimensionEvidencePanelEl,
+      "dimension-evidence-candidate",
+      formatCandidateEvidenceLines(candidate, report).join("\n"),
+    );
   }
-  lines.push("", ...report.notes.map((note) => `Note: ${note}`));
-  dimensionEvidencePanelEl.textContent = lines.join("\n");
+
+  const rejectedPairs = listRejectedPairs(report);
+  if (rejectedPairs.length > 0) {
+    const rejectedText = rejectedPairs.flatMap((pair) => formatRejectedPairLines(pair)).join("\n");
+    appendCollapsibleSection(
+      dimensionEvidencePanelEl,
+      "dimension-evidence-rejected",
+      `Rejected pairs (${rejectedPairs.length})`,
+      rejectedText,
+    );
+  }
+
+  appendCollapsibleSection(
+    dimensionEvidencePanelEl,
+    "dimension-evidence-notes",
+    "Notes",
+    report.notes.map((note) => `Note: ${note}`).join("\n"),
+  );
+}
+
+/** Rebuilds the 3D overlay for the currently selected candidate (or
+ * all of them) and refreshes the evidence panel to match -- called
+ * whenever the report changes OR the selector's choice changes;
+ * toggling the checkbox alone never needs to rebuild (see its own
+ * change handler below). */
+function applyDimensionCandidateSelection() {
+  if (!dimensionCandidatesReport) return;
+  const selectedCandidate =
+    selectedDimensionCandidateKey === ALL_DIMENSION_CANDIDATES
+      ? null
+      : findCandidateByKey(dimensionCandidatesReport, selectedDimensionCandidateKey);
+  const candidatesToShow = selectedCandidate
+    ? [selectedCandidate]
+    : listAcceptedCandidates(dimensionCandidatesReport);
+
+  viewer.showDimensionCandidates(candidatesToShow, (candidate) =>
+    formatCandidateSeparationLabel(candidate, dimensionCandidatesReport),
+  );
+  viewer.setDimensionCandidatesVisible(dimensionOverlayToggleEl.checked);
+  renderDimensionEvidence(
+    dimensionOverlayToggleEl.checked ? dimensionCandidatesReport : null,
+    selectedDimensionCandidateKey,
+  );
+}
+
+function populateDimensionCandidateSelect(report) {
+  clearChildren(dimensionCandidateSelectEl);
+  for (const option of candidateSelectOptions(report)) {
+    const el = document.createElement("option");
+    el.value = option.value;
+    el.textContent = option.label;
+    dimensionCandidateSelectEl.appendChild(el);
+  }
+  selectedDimensionCandidateKey = ALL_DIMENSION_CANDIDATES;
+  dimensionCandidateSelectEl.value = ALL_DIMENSION_CANDIDATES;
 }
 
 let selection = emptySelection();
 let currentScanName = null;
 let dimensionCandidatesReport = null;
+let selectedDimensionCandidateKey = ALL_DIMENSION_CANDIDATES;
 // Guards against a stale measurement response winning a race against a
 // newer selection -- e.g. the user picks A, B (triggering a measure
 // call), then immediately starts a fresh selection, or switches scans,
@@ -104,7 +209,14 @@ resetButton.addEventListener("click", () => viewer.resetView());
 scanSelectEl.addEventListener("change", () => loadScan(scanSelectEl.value));
 dimensionOverlayToggleEl.addEventListener("change", () => {
   viewer.setDimensionCandidatesVisible(dimensionOverlayToggleEl.checked);
-  renderDimensionEvidence(dimensionOverlayToggleEl.checked ? dimensionCandidatesReport : null);
+  renderDimensionEvidence(
+    dimensionOverlayToggleEl.checked ? dimensionCandidatesReport : null,
+    selectedDimensionCandidateKey,
+  );
+});
+dimensionCandidateSelectEl.addEventListener("change", () => {
+  selectedDimensionCandidateKey = dimensionCandidateSelectEl.value;
+  applyDimensionCandidateSelection();
 });
 
 async function runMeasurement() {
@@ -173,7 +285,8 @@ async function loadScan(scanName) {
 
   dimensionCandidatesReport = null;
   dimensionOverlayToggleEl.checked = false;
-  renderDimensionEvidence(null);
+  populateDimensionCandidateSelect(null);
+  renderDimensionEvidence(null, ALL_DIMENSION_CANDIDATES);
   setControlsBusy(false);
 
   loadDimensionCandidates(scanName);
@@ -198,17 +311,15 @@ async function loadDimensionCandidates(scanName) {
   } catch (err) {
     if (thisToken !== dimensionCandidatesRequestToken) return; // superseded by a newer scan switch
     const message = err instanceof ApiError ? err.message : (err?.message ?? String(err));
-    renderDimensionEvidence(null, message);
+    renderDimensionEvidence(null, ALL_DIMENSION_CANDIDATES, message);
     setControlsBusy(false);
     return;
   }
   if (thisToken !== dimensionCandidatesRequestToken) return; // superseded by a newer scan switch
 
   dimensionCandidatesReport = report;
-  viewer.showDimensionCandidates(listAcceptedCandidates(report), (candidate) =>
-    formatCandidateSeparationLabel(candidate, report),
-  );
-  viewer.setDimensionCandidatesVisible(dimensionOverlayToggleEl.checked);
+  populateDimensionCandidateSelect(report);
+  applyDimensionCandidateSelection();
   setControlsBusy(false);
 }
 

@@ -30,6 +30,37 @@ export function candidateKey(candidate) {
   return `${candidate.plane_index_a}-${candidate.plane_index_b}`;
 }
 
+/**
+ * UI-fix (per the project owner's manual review): with every accepted
+ * candidate rendered at once, their dimension lines and labels could
+ * cross and overlap near the scan's center. Builds the options for a
+ * "view one candidate at a time, or all" selector: `{value: "all",
+ * label: "All candidates (N)"}` first, then one `{value: candidateKey(c),
+ * label: "Planes A <-> B - <separation>"}` per accepted candidate --
+ * the separation is included directly in the option label so the two
+ * plane IDs and the measured separation are visible without opening the
+ * evidence panel at all.
+ * @param {object} report DimensionCandidateReport.to_dict()
+ */
+export function candidateSelectOptions(report) {
+  const candidates = listAcceptedCandidates(report);
+  const options = [{ value: "all", label: `All candidates (${candidates.length})` }];
+  for (const candidate of candidates) {
+    options.push({
+      value: candidateKey(candidate),
+      label: `Planes ${candidate.plane_index_a} <-> ${candidate.plane_index_b} - ${formatCandidateSeparationLabel(candidate, report)}`,
+    });
+  }
+  return options;
+}
+
+/** Looks up one accepted candidate by its `candidateKey`, or returns
+ * null if `report` has no accepted candidate with that key (including
+ * when `report` itself is null/undefined). */
+export function findCandidateByKey(report, key) {
+  return listAcceptedCandidates(report).find((candidate) => candidateKey(candidate) === key) ?? null;
+}
+
 /** @param {object} report DimensionCandidateReport.to_dict() */
 export function formatCandidateSeparationLabel(candidate, report) {
   const units = report.metadata.coordinate_units;

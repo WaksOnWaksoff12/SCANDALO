@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   candidateKey,
   candidateSegmentEndpoints,
+  candidateSelectOptions,
+  findCandidateByKey,
   formatCandidateEvidenceLines,
   formatCandidateSeparationLabel,
   formatCandidatesSummaryLine,
@@ -93,6 +95,62 @@ describe("formatRejectedPairLines", () => {
       "Planes 0 <-> 2: rejected",
       "  - not parallel enough: 89.72 deg exceeds angle_tolerance_deg 5.00 deg",
     ]);
+  });
+});
+
+const twoCandidateReport = {
+  metadata: { coordinate_units: "unverified" },
+  summary: { candidate_count: 2, rejected_pair_count: 0 },
+  candidates: [
+    sampleReport.candidates[0],
+    {
+      plane_index_a: 2,
+      plane_index_b: 3,
+      fitted_plane_separation: 2.88529,
+      parallel_angle_deg: 3.423,
+      overlap_fraction: 0.9906,
+      support_fraction_a: 0.1425,
+      support_fraction_b: 0.1037,
+      endpoint_a: { coordinate: [4, 5, 6], provenance: "algorithmically_constructed" },
+      endpoint_b: { coordinate: [4, 5, 8.88529], provenance: "algorithmically_constructed" },
+      warnings: [],
+    },
+  ],
+  rejected_pairs: [],
+};
+
+describe("candidateSelectOptions", () => {
+  it("puts an 'all' option first, with the accepted count", () => {
+    const options = candidateSelectOptions(twoCandidateReport);
+    expect(options[0]).toEqual({ value: "all", label: "All candidates (2)" });
+  });
+
+  it("adds one option per accepted candidate, with plane IDs and separation in the label", () => {
+    const options = candidateSelectOptions(twoCandidateReport);
+    expect(options).toEqual([
+      { value: "all", label: "All candidates (2)" },
+      { value: "0-1", label: "Planes 0 <-> 1 - 2.45854 (unverified)" },
+      { value: "2-3", label: "Planes 2 <-> 3 - 2.88529 (unverified)" },
+    ]);
+  });
+
+  it("produces just the 'all' option when there are no accepted candidates", () => {
+    const report = { metadata: { coordinate_units: "unverified" }, candidates: [] };
+    expect(candidateSelectOptions(report)).toEqual([{ value: "all", label: "All candidates (0)" }]);
+  });
+});
+
+describe("findCandidateByKey", () => {
+  it("finds the matching candidate by its plane-index-pair key", () => {
+    expect(findCandidateByKey(twoCandidateReport, "2-3")).toBe(twoCandidateReport.candidates[1]);
+  });
+
+  it("returns null when no candidate matches", () => {
+    expect(findCandidateByKey(twoCandidateReport, "9-9")).toBeNull();
+  });
+
+  it("returns null when the report is missing", () => {
+    expect(findCandidateByKey(null, "0-1")).toBeNull();
   });
 });
 

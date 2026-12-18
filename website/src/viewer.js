@@ -92,6 +92,14 @@ export class ScanViewer {
     this.labelRenderer.domElement.style.top = "0px";
     this.labelRenderer.domElement.style.left = "0px";
     this.labelRenderer.domElement.style.pointerEvents = "none";
+    // UI fix (manual review): a label whose on-screen position lands
+    // under the toolbar's own screen region was being painted OVER by
+    // it (the toolbar is a later DOM sibling with no z-index of its
+    // own), making it unreadable -- "hidden behind the toolbar". Labels
+    // never intercept clicks (pointerEvents "none" above), so painting
+    // them above the toolbar costs nothing but a label's own small box
+    // temporarily covering a toolbar control at that one screen spot.
+    this.labelRenderer.domElement.style.zIndex = "20";
     this.container.appendChild(this.labelRenderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -462,7 +470,7 @@ export class ScanViewer {
     const sphereMaterial = new THREE.MeshBasicMaterial({ color: CANDIDATE_ENDPOINT_COLOR });
     const cylinderMaterial = new THREE.MeshBasicMaterial({ color: CANDIDATE_SEGMENT_COLOR });
 
-    for (const candidate of candidates) {
+    candidates.forEach((candidate, index) => {
       const a = new THREE.Vector3(...candidate.endpoint_a.coordinate);
       const b = new THREE.Vector3(...candidate.endpoint_b.coordinate);
 
@@ -488,12 +496,17 @@ export class ScanViewer {
         const div = document.createElement("div");
         div.className = "dimension-candidate-label";
         div.textContent = labelTextFor(candidate);
+        // Purely cosmetic de-clutter (see the CSS comment on
+        // .dimension-candidate-label) -- only matters when several
+        // candidates are shown at once; a single selected candidate
+        // gets index 0, i.e. no offset at all.
+        div.style.setProperty("--label-stack-offset", `${index * 20}px`);
         const labelObject = new CSS2DObject(div);
         labelObject.position.addVectors(a, b).multiplyScalar(0.5);
         group.add(labelObject);
         this._dimensionCandidateLabels.push(labelObject);
       }
-    }
+    });
 
     // Shared geometry/materials across every candidate -- tag them on
     // the group itself so clearDimensionCandidates() disposes each
@@ -512,6 +525,21 @@ export class ScanViewer {
 
   clearDimensionCandidates() {
     if (!this._dimensionCandidateGroup) return;
+    // CSS2DObject only removes its own DOM element in response to a
+    // 'removed' event dispatched on ITSELF by its direct parent's
+    // .remove() call -- removing an ANCESTOR (the group, below) never
+    // fires that event on each label individually, so without this
+    // loop every label's DOM node would be orphaned: left in the
+    // document, frozen at its last on-screen position, while a fresh
+    // rebuild (e.g. the candidate selector's change handler) adds new
+    // labels on top of it. Confirmed by manual browser testing: without
+    // this, switching the selector left the PREVIOUS candidate's label
+    // visibly stuck on screen.
+    for (const labelObject of this._dimensionCandidateLabels) {
+      if (labelObject.element?.parentNode) {
+        labelObject.element.parentNode.removeChild(labelObject.element);
+      }
+    }
     this.scene.remove(this._dimensionCandidateGroup);
     for (const child of this._dimensionCandidateGroup.children) {
       if (child.geometry && !this._dimensionCandidateGroup.userData.sharedResources.includes(child.geometry)) {
