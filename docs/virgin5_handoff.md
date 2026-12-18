@@ -226,13 +226,25 @@ were available this session -- see section 11 item 2); an actual
 dropped/failed backend connection (the error-handling code path was
 reviewed, not fault-injected).
 
+**Project owner's own manual acceptance test, confirmed separately from
+the checks above:** real `barracks_cloud` point cloud loads; point
+selection shows real indices/coordinates; red/blue markers appear; a
+yellow measurement line connects the selected points; the HTML
+measurement label is clearly readable; the label's distance agrees with
+the measurement panel; coordinate units are correctly marked unverified;
+the measurement API returns HTTP 200. Approved to proceed to final
+verification and push.
+
 ## 10. Git status
 
-**Nine local commits, all on `main`, none pushed to `origin/main`** --
-per the explicit instruction to await your review first:
+**Pushed to `origin/main` at commit `839cffa8c19aa915f848f5eae432fb1507b1ea8b`.**
+Fetched immediately before and after pushing: zero divergence both times
+(fast-forward push, not forced), and `git status` reports the local
+branch up to date with `origin/main` post-push. Nine commits total for
+this milestone:
 
 ```
-<this handoff's own commit, added after this document>
+839cffa docs: Add Virgin 5 development handoff
 11b57bb Virgin 5: proxy /api in Vite's preview server too, not just dev
 6bb8857 Virgin 5 Stage 5F: Scan selection, loading/error states, navigation polish
 1ff6b04 Virgin 5 Stage 5E: Interactive point-to-point measurement UI with HTML labels
@@ -247,7 +259,8 @@ c902d14 Virgin 5 Stage 5D: Measurement API integrating existing Python logic
 commit. No commit in this milestone touches `.venv`, commits
 `node_modules/`/`dist/`, contains a secret/credential, or modifies an
 original scan file. `scans/`'s existing `.gitignore` rules were
-sufficient; no change was needed there.
+sufficient; no change was needed there. Final pre-push re-verification:
+Python 479/479 (1 skip), frontend 25/25, production build succeeded.
 
 ## 11. Known limitations
 
