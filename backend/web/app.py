@@ -43,11 +43,13 @@ def create_app(extra_allowed_origins=None) -> Flask:
         allowed_origins.update(extra_allowed_origins)
     app.config["ALLOWED_ORIGINS"] = allowed_origins
 
+    from web.dimension_routes import dimensions_bp
     from web.measurement_routes import measurements_bp
     from web.scan_routes import scans_bp
 
     app.register_blueprint(scans_bp)
     app.register_blueprint(measurements_bp)
+    app.register_blueprint(dimensions_bp)
 
     @app.errorhandler(HTTPException)
     def _json_error(error: HTTPException):
