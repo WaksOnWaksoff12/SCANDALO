@@ -5,6 +5,56 @@ NOT pushed to `origin/main`, per explicit instruction. Awaiting the
 project owner's manual review of this report and manual inspection of
 the website before any push.**
 
+**Addendum (post-review UI fix):** after the project owner's manual
+visual review of the real barracks overlay (all 3 candidates
+clustering near the scan's center from the default camera angle, two
+labels overlapping, the evidence panel too large), a focused follow-up
+UI fix was implemented and committed separately -- see section 17.
+
+## 17. Post-review UI fix
+
+The project owner's manual browser review confirmed the Stage 6A–6F
+pipeline itself worked (data loads, toggle works, three candidates
+render, evidence panel shows rejection reasons, units correctly marked
+unverified) but flagged four visual issues: the three candidate
+lines/labels clustering and overlapping near the scan's center, a
+label hard to see, and the evidence panel occupying too much viewer
+space. Fix, commit `0db057f` (frontend-only, no backend/geometry
+change):
+
+- **Candidate selector** (`website/src/dimensionOverlay.js`'s new
+  `candidateSelectOptions()`/`findCandidateByKey()`, wired into
+  `main.js` via a new toolbar `<select>`): view one candidate at a
+  time (3D overlay rebuilt to show only it, evidence panel headed
+  "Selected: planes A <-> B") or "All", as before.
+- **Collapsible rejection log and notes**: both are now `<details>`
+  elements, collapsed by default -- the panel's default footprint is
+  now just the summary line + the selected candidate's own evidence.
+- **Toolbar/label z-index**: the CSS2D label layer now paints above
+  the toolbar (toolbar `z-index:10`, labels `z-index:20`), so a label
+  can no longer be visually covered by it regardless of camera angle.
+- **A real bug found and fixed during manual retesting**: switching
+  the new selector left the *previous* candidate's label frozen on
+  screen, because `clearDimensionCandidates()` only called
+  `scene.remove()` on the overlay's parent `Group` -- Three.js's
+  `CSS2DObject` only removes its own DOM element in response to a
+  `'removed'` event dispatched on *itself*, which never fires for a
+  label removed only indirectly (as a descendant of a removed
+  ancestor). Each label's DOM element is now removed explicitly
+  before the group is torn down.
+
+**Testing**: 6 new Vitest tests (`candidateSelectOptions`/
+`findCandidateByKey`); full frontend suite 42/42 passing; production
+build succeeds; full Python suite re-run unchanged (552 passed, 1
+skip -- no backend file touched). Manually re-verified in-browser
+against the real `barracks_cloud` report: the selector cleanly
+isolates one candidate at a time (confirmed the stale-label bug is
+gone), "All" mode still shows all three, the rejection log/notes
+collapse by default, switching scans resets the selector correctly,
+and the manual ruler/orbit/zoom/reset controls are fully unaffected.
+
+**Still not pushed to `origin/main`; Virgin 7 still not started.**
+
 ## 1. Completed milestone
 
 **Virgin 6: Automatic Geometric Dimension Candidates and Website
