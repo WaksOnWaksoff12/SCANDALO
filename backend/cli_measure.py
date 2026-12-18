@@ -34,25 +34,39 @@ viewer). Endpoints are specified only via the flags above. Do not treat
 any visualization opened by --visualize as supporting mouse-based
 picking -- it does not.
 
-Visualization notes (updated after manual testing found the original
-thin line and missing distance readout):
+Visualization notes (updated twice after manual testing -- first found
+the original thin line and missing distance readout, then found the
+label was hard to read, buried in the point cloud, and low-contrast):
 * The measurement segment is drawn as a thin 3D cylinder (not a
   LineSet line), since Open3D's legacy OpenGL viewer does not reliably
   render LineSet line width on every machine.
 * The distance and its (unverified) coordinate units are drawn as a 3D
-  text label near the segment's midpoint, built from
+  text label (black, on an opaque white backing card) placed away from
+  the point cloud's own dense bulk, built from
   o3d.t.geometry.TriangleMesh.create_text(...).to_legacy() -- an actual
   triangle mesh rendered through the same legacy OpenGL path as the
   rest of the scene, NOT the Filament/OffscreenRenderer path (confirmed
-  broken on this machine in Virgin 1). This label is a static 3D
-  object placed beside the segment; it is NOT a camera-facing billboard
-  or a screen-space HUD overlay, and the legacy viewer has no reliable
-  way to add one. The same distance and units are also always printed
-  to the terminal immediately before the viewer opens, so the number is
-  never only available inside the 3D view.
+  broken on this machine in Virgin 1).
+* The legacy renderer has no built-in camera-facing/billboard
+  primitive, so --visualize's interactive viewer re-orients this label
+  every frame to face the current camera, using
+  register_animation_callback()/get_view_control()/update_geometry()
+  (see _enable_camera_facing_label()) -- not Filament, no extra
+  dependency. This cannot be exercised by an automated test (it needs a
+  live GUI event loop); build_measurement_visualization_geometries()
+  itself always returns the label in a static, away-from-the-cloud
+  orientation (used as-is without --visualize, and used as the
+  starting orientation when --visualize is given), which is what every
+  automated test exercises. If the live re-orientation ever looks
+  wrong from some viewing angle,
+  the label is still view-dependent in the worst case, never
+  reflecting a different number -- the same distance and units are
+  also always printed to the terminal immediately before the viewer
+  opens, so the number is never only available inside the 3D view.
 * A zero-length measurement (both endpoints resolve to the same
   coordinate) omits the cylinder (there is no direction to build one
-  from) but still draws both endpoint markers and the distance label.
+  from) but still draws both endpoint markers, the card, and the
+  distance label.
 
 Example (no snapping):
     python backend/cli_measure.py "scans/processed/barracks_cloud.ply" \\
@@ -137,11 +151,26 @@ _MIN_CYLINDER_RADIUS = 1e-6
 _ZERO_LENGTH_EPSILON = 1e-9
 # This is the rendered HEIGHT of one row of label text (a fraction of
 # the cloud's own bounding-box diagonal) -- NOT the overall label
-# bounding-box size. See _build_distance_label_mesh()'s docstring for
-# why that distinction matters.
+# bounding-box size. See _build_local_text_mesh()'s docstring for why
+# that distinction matters.
 _LABEL_HEIGHT_FRACTION_OF_DIAGONAL = 0.02
 _MIN_LABEL_HEIGHT = 1e-6
-_LABEL_OFFSET_FRACTION_OF_DIAGONAL = 0.015
+# How far the label is pushed away from the segment midpoint. Fixed
+# after a review found the label could land inside/behind dense
+# point-cloud geometry: the offset is now measured both as a fraction
+# of the cloud's own diagonal AND as a multiple of the label's own
+# height, and its DIRECTION is chosen to point away from the cloud's
+# own centroid (see _compute_label_placement()), not an arbitrary
+# perpendicular.
+_LABEL_OFFSET_FRACTION_OF_DIAGONAL = 0.05
+_LABEL_OFFSET_MIN_HEIGHT_MULTIPLE = 2.5
+# The label's backing card exists purely for contrast/occlusion (see
+# _build_local_card_mesh()'s docstring) -- white gives maximum contrast
+# with the black text regardless of what is behind it.
+_LABEL_CARD_COLOR = (1.0, 1.0, 1.0)
+_LABEL_CARD_MARGIN_FRACTION_OF_HEIGHT = 0.35
+_LABEL_CARD_THICKNESS_FRACTION_OF_HEIGHT = 0.12
+_LABEL_CARD_GAP_FRACTION_OF_HEIGHT = 0.05
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -300,63 +329,256 @@ def _perpendicular_offset_direction(direction: np.ndarray) -> np.ndarray:
     return perpendicular / norm
 
 
-def _build_distance_label_mesh(text: str, target_height: float, position: np.ndarray):
-    """A legacy-renderable 3D text mesh reading `text`, scaled so one row
-    of its characters is `target_height` tall, and translated to
-    `position`. Built via
+def _billboard_rotation_matrix(forward_direction: np.ndarray, up_reference: np.ndarray = None) -> np.ndarray:
+    """Rotation matrix (as 3 world-space column vectors) that maps the
+    label's local axes so local +Z points along `forward_direction`
+    (e.g. towards a camera) while local +Y stays close to `up_reference`
+    -- a "cylindrical" billboard, not just the minimal rotation
+    _rotation_matrix_aligning_z_to() uses for the cylinder. The minimal
+    rotation alone would leave the label free to roll/spin around
+    `forward_direction` as that direction changes, which would make the
+    text look tilted/diagonal on screen even while technically facing
+    the viewer; fixing an up reference keeps it upright instead."""
+    if up_reference is None:
+        up_reference = np.array([0.0, 0.0, 1.0])
+    forward = forward_direction / np.linalg.norm(forward_direction)
+    if abs(float(np.dot(forward, up_reference))) > 1.0 - 1e-6:
+        up_reference = np.array([0.0, 1.0, 0.0])
+    right = np.cross(up_reference, forward)
+    right_norm = np.linalg.norm(right)
+    if right_norm < 1e-9:
+        up_reference = np.array([1.0, 0.0, 0.0])
+        right = np.cross(up_reference, forward)
+        right_norm = np.linalg.norm(right)
+    right = right / right_norm
+    true_up = np.cross(forward, right)
+    return np.column_stack([right, true_up, forward])
+
+
+def _build_local_text_mesh(text: str, target_height: float):
+    """A legacy-renderable 3D text mesh reading `text`, centered at the
+    local origin and scaled so one row of its characters is
+    `target_height` tall -- NOT yet rotated to any world direction or
+    translated to the label's world position (that is applied later,
+    identically, to both this mesh and its backing card -- see
+    _build_local_label_pieces()). Built via
     o3d.t.geometry.TriangleMesh.create_text(...).to_legacy() -- this uses
     the ordinary (tensor) triangle-mesh API but the RESULT is converted
     to a plain legacy TriangleMesh and rendered through the same legacy
     OpenGL path as the rest of the scene. It is NOT the Filament /
     OffscreenRenderer path (confirmed non-functional on this machine --
     see Virgin 1's handoff), so using it here does not reintroduce that
-    problem. The label is a static mesh, not a camera-facing billboard --
-    by default it lies in the world XY plane, facing the same direction
-    Open3D's own default camera looks from (confirmed by inspecting a
-    fresh Visualizer's default camera extrinsic: it looks along -Z), so
-    it reads face-on from that default view without needing a rotation.
+    problem.
 
-    IMPORTANT (found during a visibility review, Virgin 4): create_text's
-    raw output is NOT cubic -- its width (local X) grows with the length
-    of `text`, but its height (local Y) is a FIXED per-character value
-    independent of string length (confirmed by direct inspection: an
-    11-character string and a 1-character string both measured ~10-11
-    units tall, but 7 and 194 units wide respectively). Scaling the whole
-    mesh by its own bounding-box DIAGONAL -- as an earlier version of
-    this function did -- lets a long string's width dominate that
-    diagonal, which then shrinks the rendered character HEIGHT to a tiny
-    fraction of what was intended (observed: ~16x too small against the
-    real barracks scan, i.e. a label that was technically rendered but
-    practically invisible). Scaling by the raw mesh's own Y-extent
-    instead keeps character height exactly at `target_height` regardless
-    of how long the distance/units string is."""
+    IMPORTANT (found during an earlier visibility review, Virgin 4):
+    create_text's raw output is NOT cubic -- its width (local X) grows
+    with the length of `text`, but its height (local Y) is a FIXED
+    per-character value independent of string length (confirmed by
+    direct inspection: an 11-character string and a 1-character string
+    both measured ~10-11 units tall, but 7 and 194 units wide
+    respectively). Scaling the whole mesh by its own bounding-box
+    DIAGONAL -- as an earlier version of this function did -- lets a
+    long string's width dominate that diagonal, which then shrinks the
+    rendered character HEIGHT to a tiny fraction of what was intended
+    (observed: ~16x too small against the real barracks scan). Scaling
+    by the raw mesh's own Y-extent instead keeps character height
+    exactly at `target_height` regardless of string length.
+
+    Returns (mesh, local_width, local_height, local_depth) -- the
+    scaled, centered mesh's own extents, needed to size its backing
+    card."""
     label_mesh = o3d.t.geometry.TriangleMesh.create_text(text, depth=1).to_legacy()
     label_bbox = label_mesh.get_axis_aligned_bounding_box()
-    raw_height = float(
-        np.asarray(label_bbox.get_max_bound())[1] - np.asarray(label_bbox.get_min_bound())[1]
-    )
+    raw_extent = np.asarray(label_bbox.get_max_bound()) - np.asarray(label_bbox.get_min_bound())
+    raw_height = float(raw_extent[1])
     label_mesh.translate(-label_bbox.get_center())
-    if raw_height > 1e-12:
-        label_mesh.scale(target_height / raw_height, center=(0.0, 0.0, 0.0))
-    label_mesh.translate(position)
+    scale_factor = (target_height / raw_height) if raw_height > 1e-12 else 1.0
+    label_mesh.scale(scale_factor, center=(0.0, 0.0, 0.0))
     label_mesh.paint_uniform_color(_LABEL_COLOR)
     label_mesh.compute_vertex_normals()
-    return label_mesh
+    local_extent = scale_factor * raw_extent
+    return label_mesh, float(local_extent[0]), float(local_extent[1]), float(local_extent[2])
+
+
+def _build_local_card_mesh(text_width: float, text_height: float, text_depth: float, target_height: float):
+    """An opaque white rectangular card sized to sit just behind a text
+    mesh of the given local extents (centered at the local origin,
+    lying in the local XY plane, same convention as _build_local_text_mesh()).
+
+    This exists after a legibility review found the black distance
+    label hard to read: partially buried among dense point-cloud
+    geometry, and low-contrast against bright surfaces. A COLOR choice
+    alone cannot fix either problem reliably, because the label's
+    surroundings vary with viewing angle and scan content. An opaque
+    card placed slightly behind the text (along local -Z, i.e. away
+    from the direction the label eventually faces) fixes both at the
+    rendering level: ordinary OpenGL depth testing hides whatever
+    point-cloud geometry would otherwise render behind the card's own
+    footprint (an occlusion fix, not just a color choice), and the
+    text's black-on-white contrast is then guaranteed regardless of
+    what lies beyond the card."""
+    margin = target_height * _LABEL_CARD_MARGIN_FRACTION_OF_HEIGHT
+    card_width = text_width + 2.0 * margin
+    card_height = text_height + 2.0 * margin
+    card_thickness = max(target_height * _LABEL_CARD_THICKNESS_FRACTION_OF_HEIGHT, 1e-6)
+    gap = max(target_height * _LABEL_CARD_GAP_FRACTION_OF_HEIGHT, 1e-6)
+    card_center_z = -(text_depth / 2.0 + gap + card_thickness / 2.0)
+
+    card = o3d.geometry.TriangleMesh.create_box(width=card_width, height=card_height, depth=card_thickness)
+    card.translate(
+        np.array([-card_width / 2.0, -card_height / 2.0, card_center_z - card_thickness / 2.0])
+    )
+    card.paint_uniform_color(_LABEL_CARD_COLOR)
+    card.compute_vertex_normals()
+    return card
+
+
+def _build_local_label_pieces(text: str, target_height: float):
+    """Builds the distance label's text mesh and its backing card (see
+    _build_local_card_mesh()), both centered at the local origin and
+    lying face-on along local +Z -- not yet rotated to any particular
+    world direction or translated to the label's world position. This
+    canonical local form is what both the static fallback placement
+    (build_measurement_visualization_geometries(), used by default and
+    by every automated test) and the live camera-facing billboard
+    update (_enable_camera_facing_label(), used only inside run()'s
+    interactive viewer) rotate/translate identically from, so the two
+    stay geometrically consistent with each other."""
+    text_mesh, text_width, text_height, text_depth = _build_local_text_mesh(text, target_height)
+    card_mesh = _build_local_card_mesh(text_width, text_height, text_depth, target_height)
+    return card_mesh, text_mesh
+
+
+def _compute_label_placement(cloud, point_a: np.ndarray, point_b: np.ndarray):
+    """Pure function of `cloud`, `point_a.coordinate`, and
+    `point_b.coordinate` -- deterministic, no randomness or I/O -- so it
+    can be called once while building the static label
+    (build_measurement_visualization_geometries()) and called again,
+    independently, inside run()'s interactive viewer setup
+    (_enable_camera_facing_label()) to recover the SAME label_position
+    and initial forward direction without needing a new return type on
+    build_measurement_visualization_geometries().
+
+    Returns (label_position, initial_forward_direction, label_height).
+    `initial_forward_direction` points away from the point cloud's own
+    centroid (projected perpendicular to the A->B segment, when the
+    segment has nonzero length) -- fixed after a review found the label
+    could otherwise land on the side of the segment that faces into the
+    densest part of the scan, rather than out towards open space."""
+    bbox = cloud.get_axis_aligned_bounding_box()
+    diagonal = float(np.linalg.norm(np.asarray(bbox.get_max_bound()) - np.asarray(bbox.get_min_bound())))
+    cloud_points = np.asarray(cloud.points)
+    cloud_centroid = cloud_points.mean(axis=0) if len(cloud_points) > 0 else np.zeros(3)
+
+    coord_a = np.array(point_a)
+    coord_b = np.array(point_b)
+    segment_vector = coord_b - coord_a
+    segment_length = float(np.linalg.norm(segment_vector))
+    midpoint = (coord_a + coord_b) / 2.0
+    away_from_cloud = midpoint - cloud_centroid
+
+    if segment_length > _ZERO_LENGTH_EPSILON:
+        direction = segment_vector / segment_length
+        perpendicular_component = away_from_cloud - np.dot(away_from_cloud, direction) * direction
+        norm = np.linalg.norm(perpendicular_component)
+        if norm > 1e-9:
+            forward_direction = perpendicular_component / norm
+        else:
+            forward_direction = _perpendicular_offset_direction(direction)
+    else:
+        norm = np.linalg.norm(away_from_cloud)
+        forward_direction = (away_from_cloud / norm) if norm > 1e-9 else np.array([0.0, 0.0, 1.0])
+
+    label_height = max(diagonal * _LABEL_HEIGHT_FRACTION_OF_DIAGONAL, _MIN_LABEL_HEIGHT)
+    label_offset = max(
+        diagonal * _LABEL_OFFSET_FRACTION_OF_DIAGONAL, label_height * _LABEL_OFFSET_MIN_HEIGHT_MULTIPLE
+    )
+    label_position = midpoint + forward_direction * label_offset
+    return label_position, forward_direction, label_height
+
+
+def _enable_camera_facing_label(visualizer, card_mesh, text_mesh, initial_rotation: np.ndarray, label_position: np.ndarray):
+    """Registers a per-frame animation callback on `visualizer` that
+    re-orients `card_mesh` and `text_mesh` (already added to the scene,
+    in their static away-from-cloud orientation) so they keep facing the
+    viewer's current camera position as the user orbits.
+
+    INVESTIGATED (per the Virgin 4 visualization review): the legacy
+    Open3D renderer has no built-in camera-facing/billboard primitive
+    (that exists only in the Filament-based GUI path, out of scope --
+    see module docstring). The only way to reproduce one here is to
+    recompute the label's orientation every frame and re-upload its
+    vertices, using the officially documented
+    register_animation_callback() + get_view_control() + update_geometry()
+    pattern (Open3D's "Customized visualization" tutorial uses the same
+    three calls for a continuously-updating scene). No Filament and no
+    new dependency are involved.
+
+    This cannot be exercised by an automated test (it requires a live
+    GUI event loop), so -- per CLAUDE.md -- it is not claimed to work
+    beyond what direct inspection of the vector math can confirm; it
+    needs the same kind of manual visual confirmation every other
+    --visualize change in this project has needed. If the camera
+    parameters cannot be read on any given frame for any reason, the
+    callback leaves the label at its last successfully computed
+    orientation (initially, the static away-from-cloud one) rather than
+    raising -- so the label stays at a reasonable, if possibly
+    view-dependent, orientation even in that case."""
+    local_card_points = (np.asarray(card_mesh.vertices) - label_position) @ initial_rotation
+    local_text_points = (np.asarray(text_mesh.vertices) - label_position) @ initial_rotation
+
+    def _callback(vis):
+        try:
+            params = vis.get_view_control().convert_to_pinhole_camera_parameters()
+            camera_rotation = np.asarray(params.extrinsic)[:3, :3]
+            camera_translation = np.asarray(params.extrinsic)[:3, 3]
+            camera_position = -camera_rotation.T @ camera_translation
+            forward = camera_position - label_position
+            if np.linalg.norm(forward) < 1e-9:
+                return False
+            billboard_rotation = _billboard_rotation_matrix(forward)
+        except Exception:
+            # Leave the label at its last orientation rather than crash
+            # the viewer over a camera-facing cosmetic feature.
+            return False
+        card_mesh.vertices = o3d.utility.Vector3dVector(
+            local_card_points @ billboard_rotation.T + label_position
+        )
+        card_mesh.compute_vertex_normals()
+        text_mesh.vertices = o3d.utility.Vector3dVector(
+            local_text_points @ billboard_rotation.T + label_position
+        )
+        text_mesh.compute_vertex_normals()
+        vis.update_geometry(card_mesh)
+        vis.update_geometry(text_mesh)
+        return True
+
+    visualizer.register_animation_callback(_callback)
 
 
 def build_measurement_visualization_geometries(cloud, point_a, point_b, distance, coordinate_units):
     """Copies only -- never mutates `cloud` or either endpoint. Returns
     [background_cloud, sphere_at_a (red), sphere_at_b (blue),
     (connecting cylinder (yellow), if the two endpoints differ),
-    distance+units text label (black)].
+    label backing card (white), distance+units text label (black)] --
+    the card and text are always the last two entries, in that order,
+    regardless of whether the cylinder is present.
 
     Sphere radius, cylinder radius, and label character height are each
     a fixed fraction of the cloud's own bounding-box diagonal purely for
     on-screen legibility -- not a measurement and not a claim about
     physical scale. If the two endpoints coincide (a zero-length
     measurement), the cylinder is omitted (there is no A->B direction to
-    build or orient one from) but the markers and the distance label
-    (reading a value of 0) are still drawn."""
+    build or orient one from) but the markers, card, and distance label
+    (reading a value of 0) are still drawn.
+
+    The card+text pair is built here in a static orientation (facing
+    away from the point cloud's own centroid -- see
+    _compute_label_placement()). When run() opens the interactive
+    viewer, it additionally re-orients this same pair every frame to
+    face the current camera (see _enable_camera_facing_label()); this
+    function's result is also what every automated test exercises,
+    since that live re-orientation needs a real GUI event loop."""
     background = o3d.geometry.PointCloud(cloud)
     background.paint_uniform_color(_BACKGROUND_COLOR)
 
@@ -391,19 +613,19 @@ def build_measurement_visualization_geometries(cloud, point_a, point_b, distance
         cylinder.paint_uniform_color(_SEGMENT_COLOR)
         cylinder.compute_vertex_normals()
         geometries.append(cylinder)
-        label_offset_direction = _perpendicular_offset_direction(direction)
-    else:
-        # No segment direction exists for a zero-length measurement --
-        # use a fixed fallback offset direction for the label instead of
-        # guessing one.
-        label_offset_direction = np.array([0.0, 0.0, 1.0])
 
-    label_height = max(diagonal * _LABEL_HEIGHT_FRACTION_OF_DIAGONAL, _MIN_LABEL_HEIGHT)
-    label_offset = max(diagonal * _LABEL_OFFSET_FRACTION_OF_DIAGONAL, label_height)
-    label_position = midpoint + label_offset_direction * label_offset
+    label_position, forward_direction, label_height = _compute_label_placement(
+        cloud, point_a.coordinate, point_b.coordinate
+    )
     label_text = f"{distance:.6g} ({coordinate_units})"
-    label_mesh = _build_distance_label_mesh(label_text, label_height, label_position)
-    geometries.append(label_mesh)
+    card_mesh, text_mesh = _build_local_label_pieces(label_text, label_height)
+    billboard_rotation = _billboard_rotation_matrix(forward_direction)
+    for mesh in (card_mesh, text_mesh):
+        mesh.rotate(billboard_rotation, center=(0.0, 0.0, 0.0))
+        mesh.translate(label_position)
+        mesh.compute_vertex_normals()
+    geometries.append(card_mesh)
+    geometries.append(text_mesh)
 
     return geometries
 
@@ -547,16 +769,31 @@ def run(argv=None) -> int:
         print(
             f"Opening viewer -- measured distance: {measurement.distance:.6g} "
             f"({measurement.coordinate_units} units, unverified). The same figure "
-            "is drawn as a 3D label beside the measurement segment in the viewer; "
-            "the legacy Open3D viewer has no screen-space HUD, so that label is a "
-            "static 3D object, not a camera-facing overlay."
+            "is drawn as a 3D label (white card, black text) beside the measurement "
+            "segment, and the viewer attempts to keep that label facing the camera "
+            "as you orbit (the legacy Open3D renderer has no built-in camera-facing "
+            "primitive, so this is reproduced by re-orienting the label every frame -- "
+            "if that ever looks wrong from some angle, this terminal readout is the "
+            "reliable fallback)."
         )
-        o3d.visualization.draw_geometries(
-            geometries,
+        label_position, forward_direction, _label_height = _compute_label_placement(
+            cloud, point_a.coordinate, point_b.coordinate
+        )
+        initial_rotation = _billboard_rotation_matrix(forward_direction)
+        card_mesh = geometries[-2]
+        text_mesh = geometries[-1]
+
+        visualizer = o3d.visualization.Visualizer()
+        visualizer.create_window(
             window_name=f"SCANDALO - measurement - {Path(args.scan_path).name}",
             width=1000,
             height=700,
         )
+        for geometry in geometries:
+            visualizer.add_geometry(geometry)
+        _enable_camera_facing_label(visualizer, card_mesh, text_mesh, initial_rotation, label_position)
+        visualizer.run()
+        visualizer.destroy_window()
 
     return EXIT_OK
 

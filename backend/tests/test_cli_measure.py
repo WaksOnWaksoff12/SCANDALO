@@ -383,19 +383,76 @@ class TestPlaneSnapping(unittest.TestCase):
             self.assertEqual(result.returncode, EXIT_SNAP_ERROR)
 
 
-class TestCliVisualizeFlagRouting(unittest.TestCase):
-    """--visualize must reach Open3D's viewer call. The call itself is
-    monkeypatched so no GUI window actually opens during automated tests."""
+class _FakeVisualizer:
+    """Stands in for o3d.visualization.Visualizer during automated tests:
+    records added geometries and the registered animation callback, but
+    create_window/run/destroy_window are no-ops, so no real GUI window
+    ever opens. run() instead invokes the registered callback a few
+    times itself (as the real event loop would, once per rendered
+    frame) against a fixed, fake camera pose, so the callback's own
+    logic is still exercised -- just without a live window to view it
+    in, which is what the real camera-facing behavior genuinely needs a
+    human to confirm (see _enable_camera_facing_label()'s docstring)."""
 
-    def test_visualize_flag_triggers_draw_geometries_call(self):
+    def __init__(self):
+        self.added_geometries = []
+        self.animation_callback = None
+        self.update_geometry_calls = []
+        self.window_created = False
+
+    def create_window(self, **kwargs):
+        self.window_created = True
+
+    def add_geometry(self, geometry):
+        self.added_geometries.append(geometry)
+
+    def register_animation_callback(self, callback):
+        self.animation_callback = callback
+
+    def get_view_control(self):
+        return self
+
+    def convert_to_pinhole_camera_parameters(self):
+        class _Params:
+            extrinsic = np.array(
+                [[1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 5.0], [0.0, 0.0, 0.0, 1.0]]
+            )
+
+        return _Params()
+
+    def update_geometry(self, geometry):
+        self.update_geometry_calls.append(geometry)
+
+    def run(self):
+        if self.animation_callback is not None:
+            for _ in range(3):
+                self.animation_callback(self)
+
+    def destroy_window(self):
+        pass
+
+
+class TestCliVisualizeFlagRouting(unittest.TestCase):
+    """--visualize must open a viewer and register the camera-facing
+    label callback. Open3D's own Visualizer is monkeypatched with
+    _FakeVisualizer so no GUI window actually opens during automated
+    tests."""
+
+    def test_visualize_flag_opens_viewer_and_registers_label_callback(self):
         sys.path.insert(0, str(PROJECT_ROOT / "backend"))
         import cli_measure
 
         importlib.reload(cli_measure)
 
-        calls = []
-        original = cli_measure.o3d.visualization.draw_geometries
-        cli_measure.o3d.visualization.draw_geometries = lambda *a, **k: calls.append((a, k))
+        fake_visualizers = []
+        original = cli_measure.o3d.visualization.Visualizer
+
+        def _fake_factory():
+            fake = _FakeVisualizer()
+            fake_visualizers.append(fake)
+            return fake
+
+        cli_measure.o3d.visualization.Visualizer = _fake_factory
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 cloud_path = Path(tmp) / "cloud.ply"
@@ -404,13 +461,20 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
                     [str(cloud_path), "--point-a-index", "0", "--point-b-index", "1", "--visualize"]
                 )
         finally:
-            cli_measure.o3d.visualization.draw_geometries = original
+            cli_measure.o3d.visualization.Visualizer = original
 
         self.assertEqual(exit_code, cli_measure.EXIT_OK)
-        self.assertEqual(len(calls), 1)
-        geometries = calls[0][0][0]
-        # background + sphere_a + sphere_b + cylinder + distance label.
-        self.assertEqual(len(geometries), 5)
+        self.assertEqual(len(fake_visualizers), 1)
+        fake = fake_visualizers[0]
+        self.assertTrue(fake.window_created)
+        # background + sphere_a + sphere_b + cylinder + card + text.
+        self.assertEqual(len(fake.added_geometries), 6)
+        self.assertIsNotNone(fake.animation_callback)
+        # run() invoked the callback (via the fake event loop above) at
+        # least once without raising, and it updated both the card and
+        # text geometries each time it successfully computed a new
+        # camera-facing orientation.
+        self.assertGreater(len(fake.update_geometry_calls), 0)
 
     def test_visualization_geometries_do_not_mutate_cloud(self):
         sys.path.insert(0, str(PROJECT_ROOT / "backend"))
@@ -427,7 +491,8 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
         geometries = cli_measure.build_measurement_visualization_geometries(
             cloud, point_a, point_b, 1.7320508075688772, "unverified"
         )
-        self.assertEqual(len(geometries), 5)
+        # background + sphere_a + sphere_b + cylinder + card + text.
+        self.assertEqual(len(geometries), 6)
         np.testing.assert_array_equal(before, np.asarray(cloud.points))
         self.assertEqual(point_a.coordinate, (0.0, 0.0, 0.0))
         self.assertEqual(point_b.coordinate, (1.0, 1.0, 1.0))
@@ -450,8 +515,9 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
             len(g.vertices) for g in geometries if isinstance(g, o3d.geometry.TriangleMesh)
         )
         # Two spheres (same vertex count as each other), one cylinder, one
-        # text-label mesh -- four distinct TriangleMesh geometries.
-        self.assertEqual(len(mesh_vertex_counts), 4)
+        # backing card, one text-label mesh -- five distinct TriangleMesh
+        # geometries.
+        self.assertEqual(len(mesh_vertex_counts), 5)
         self.assertNotIsInstance(geometries[0], o3d.geometry.TriangleMesh)
 
     def test_zero_length_segment_omits_cylinder_but_keeps_markers_and_label(self):
@@ -467,8 +533,8 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
         geometries = cli_measure.build_measurement_visualization_geometries(
             cloud, same_point, same_point, 0.0, "unverified"
         )
-        # background + sphere_a + sphere_b + label (no cylinder).
-        self.assertEqual(len(geometries), 4)
+        # background + sphere_a + sphere_b + card + text (no cylinder).
+        self.assertEqual(len(geometries), 5)
 
     def test_label_color_contrasts_with_default_white_background(self):
         # Fixed after a visibility review: Open3D's legacy viewer defaults
@@ -511,37 +577,106 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
 
         importlib.reload(cli_measure)
 
-        short_label = cli_measure._build_distance_label_mesh("5", 0.2, np.array([0.0, 0.0, 0.0]))
-        long_label = cli_measure._build_distance_label_mesh(
-            "2.9076683557878584 (unverified)", 0.2, np.array([0.0, 0.0, 0.0])
+        _short_mesh, short_width, short_height, _short_depth = cli_measure._build_local_text_mesh("5", 0.2)
+        _long_mesh, long_width, long_height, _long_depth = cli_measure._build_local_text_mesh(
+            "2.9076683557878584 (unverified)", 0.2
         )
 
-        def _height(mesh):
-            bbox = mesh.get_axis_aligned_bounding_box()
-            return float(np.asarray(bbox.get_max_bound())[1] - np.asarray(bbox.get_min_bound())[1])
-
-        self.assertAlmostEqual(_height(short_label), 0.2, places=6)
-        self.assertAlmostEqual(_height(long_label), 0.2, places=6)
+        self.assertAlmostEqual(short_height, 0.2, places=6)
+        self.assertAlmostEqual(long_height, 0.2, places=6)
         # The long string must still be wider than the short one -- the
         # fix constrains height, not the whole label to a fixed box.
-        short_bbox = short_label.get_axis_aligned_bounding_box()
-        long_bbox = long_label.get_axis_aligned_bounding_box()
-        short_width = float(
-            np.asarray(short_bbox.get_max_bound())[0] - np.asarray(short_bbox.get_min_bound())[0]
-        )
-        long_width = float(
-            np.asarray(long_bbox.get_max_bound())[0] - np.asarray(long_bbox.get_min_bound())[0]
-        )
         self.assertGreater(long_width, short_width)
 
-    def test_real_scan_label_height_is_a_reasonable_fraction_of_scene(self):
+    def test_label_card_fully_covers_its_text_footprint(self):
+        # The backing card exists to occlude whatever point-cloud
+        # geometry would otherwise render behind the label and to
+        # guarantee the text's contrast -- it must be at least as large
+        # as the text it sits behind, in both local width and height.
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+
+        importlib.reload(cli_measure)
+
+        card_mesh, text_mesh = cli_measure._build_local_label_pieces("2.91 (unverified)", 0.2)
+        card_bbox = card_mesh.get_axis_aligned_bounding_box()
+        text_bbox = text_mesh.get_axis_aligned_bounding_box()
+        card_extent = np.asarray(card_bbox.get_max_bound()) - np.asarray(card_bbox.get_min_bound())
+        text_extent = np.asarray(text_bbox.get_max_bound()) - np.asarray(text_bbox.get_min_bound())
+        self.assertGreater(card_extent[0], text_extent[0])
+        self.assertGreater(card_extent[1], text_extent[1])
+        # The card must sit behind the text along local Z (the
+        # direction that will face the camera/away-from-cloud), not in
+        # front of or coplanar with it, so it does not itself hide the
+        # text once both are billboarded.
+        self.assertLess(card_bbox.get_max_bound()[2], text_bbox.get_min_bound()[2] + 1e-9)
+        self.assertEqual(tuple(np.asarray(card_mesh.vertex_colors)[0]), cli_measure._LABEL_CARD_COLOR)
+
+    def test_label_placement_points_away_from_cloud_centroid(self):
+        # Fixed after a legibility review: the label must be pushed away
+        # from the point cloud's own centroid (not an arbitrary
+        # perpendicular direction), so it is less likely to land inside
+        # dense point-cloud geometry.
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+
+        importlib.reload(cli_measure)
+
+        rng = np.random.default_rng(0)
+        # A cloud shifted well away from the origin along +X, so its
+        # centroid is unambiguous.
+        points = rng.uniform(-0.1, 0.1, size=(200, 3)) + np.array([10.0, 0.0, 0.0])
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(points)
+
+        point_a = (10.0, -0.05, 0.0)
+        point_b = (10.0, 0.05, 0.0)
+        label_position, forward_direction, _label_height = cli_measure._compute_label_placement(
+            cloud, point_a, point_b
+        )
+        cloud_centroid = points.mean(axis=0)
+        midpoint = np.array([(point_a[i] + point_b[i]) / 2.0 for i in range(3)])
+        # The label must be farther from the cloud's centroid than the
+        # segment's own midpoint is.
+        self.assertGreater(
+            np.linalg.norm(label_position - cloud_centroid), np.linalg.norm(midpoint - cloud_centroid)
+        )
+        # The forward direction must be (at least loosely) pointing away
+        # from the centroid, not towards it.
+        self.assertGreater(np.dot(forward_direction, midpoint - cloud_centroid), 0.0)
+
+    def test_billboard_rotation_faces_requested_direction(self):
+        sys.path.insert(0, str(PROJECT_ROOT / "backend"))
+        import cli_measure
+
+        importlib.reload(cli_measure)
+
+        for forward in (
+            np.array([1.0, 0.0, 0.0]),
+            np.array([0.0, 1.0, 0.0]),
+            np.array([0.0, 0.0, 1.0]),
+            np.array([1.0, 1.0, 1.0]) / np.sqrt(3.0),
+        ):
+            rotation = cli_measure._billboard_rotation_matrix(forward)
+            # Local +Z (the mesh's own face-normal axis) must map to the
+            # requested forward direction.
+            np.testing.assert_allclose(rotation @ np.array([0.0, 0.0, 1.0]), forward, atol=1e-9)
+            # The result must be a proper rotation (orthonormal, no
+            # reflection), so the text is never mirrored/unreadable.
+            np.testing.assert_allclose(rotation.T @ rotation, np.eye(3), atol=1e-9)
+            self.assertAlmostEqual(float(np.linalg.det(rotation)), 1.0, places=9)
+
+    def test_real_scan_label_height_matches_intended_fraction(self):
         # Direct reproduction of the real bug: against the actual
         # barracks scan, the pre-fix label height came out to roughly
         # 0.0011 x the cloud's own bounding-box diagonal (about 16x
         # smaller than the intended 0.02 fraction) because scaling used
         # the label's full bounding-box diagonal instead of its fixed
-        # per-character height. This must now match the intended
-        # fraction closely.
+        # per-character height. This checks _compute_label_placement()'s
+        # own returned label_height directly (rather than measuring a
+        # world-space, billboard-rotated mesh's axis-aligned bounding
+        # box, which would no longer equal the local height once the
+        # label is rotated to face away from the cloud).
         if not REAL_PROCESSED_CLOUD_PATH.exists():
             self.skipTest("Real processed point cloud not present locally.")
         sys.path.insert(0, str(PROJECT_ROOT / "backend"))
@@ -558,15 +693,9 @@ class TestCliVisualizeFlagRouting(unittest.TestCase):
         points = np.asarray(real_cloud.points)
         point_a = point_from_coordinate(tuple(float(v) for v in points[0]), "a")
         point_b = point_from_coordinate(tuple(float(v) for v in points[1000]), "b")
-        distance = float(np.linalg.norm(np.array(point_a.coordinate) - np.array(point_b.coordinate)))
 
-        geometries = cli_measure.build_measurement_visualization_geometries(
-            real_cloud, point_a, point_b, distance, "unverified"
-        )
-        label = geometries[-1]
-        label_bbox = label.get_axis_aligned_bounding_box()
-        label_height = float(
-            np.asarray(label_bbox.get_max_bound())[1] - np.asarray(label_bbox.get_min_bound())[1]
+        _label_position, _forward_direction, label_height = cli_measure._compute_label_placement(
+            real_cloud, point_a.coordinate, point_b.coordinate
         )
         expected_height = diagonal * cli_measure._LABEL_HEIGHT_FRACTION_OF_DIAGONAL
         self.assertAlmostEqual(label_height, expected_height, places=6)
