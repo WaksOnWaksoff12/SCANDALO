@@ -73,6 +73,20 @@ class TestSessionMetadataRoundTrip(unittest.TestCase):
         )
         self.assertEqual(SessionMetadata.from_dict(meta.to_dict()), meta)
 
+    def test_to_dict_from_dict_round_trip_with_known_structure_id(self):
+        # The round-trip test above only ever exercises structure_id=None
+        # (the default); a known, non-None structure_id must also survive
+        # a full to_dict -> JSON-shaped dict -> from_dict round trip, since
+        # that is exactly the path session_meta.json files take on disk.
+        meta = SessionMetadata(
+            session_id="s1",
+            source_description="JOHN RICK BARRACKS, iPhone 17 Pro Max LiDAR scan",
+            structure_id="building_A",
+        )
+        round_tripped = SessionMetadata.from_dict(meta.to_dict())
+        self.assertEqual(round_tripped, meta)
+        self.assertEqual(round_tripped.structure_id, "building_A")
+
     def test_defaults_are_not_yet_inspected(self):
         meta = SessionMetadata(session_id="s1", source_description="desc")
         self.assertIsNone(meta.has_raw_db)
@@ -80,6 +94,7 @@ class TestSessionMetadataRoundTrip(unittest.TestCase):
         self.assertIsNone(meta.has_depth_maps)
         self.assertIsNone(meta.has_camera_intrinsics)
         self.assertIsNone(meta.has_camera_poses)
+        self.assertIsNone(meta.structure_id)
 
     def test_from_dict_missing_required_field_raises(self):
         with self.assertRaises(SessionMetadataError):

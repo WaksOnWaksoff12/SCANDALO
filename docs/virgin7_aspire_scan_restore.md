@@ -15,10 +15,13 @@ Every real-data file those milestones describe is explicitly listed in
 `.gitignore` and was never committed — by design, per CLAUDE.md §9/§11
 ("preserve original scans and research data" outside git). That design
 is working as intended; it also means this machine has genuinely never
-held any of these files, and the website here has never actually run
-against real data — confirmed this session: no process is listening on
-ports 5173/5000, and no node/python process is currently running on
-this machine at all.
+held any of these files, and the website here had never actually run
+against real data — confirmed at the start of this session's audit,
+before any of this session's own work began: no process was listening
+on ports 5173/5000, and no node/python process was running on this
+machine at all. (This machine now does run Python and Node during this
+session's own test/build steps — that is this session's own activity,
+not evidence against the finding above.)
 
 ## 1. Files to copy, by priority
 
