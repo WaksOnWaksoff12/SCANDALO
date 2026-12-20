@@ -1,0 +1,8 @@
+wall
+floor
+ceiling
+door
+window
+roof
+column
+beam

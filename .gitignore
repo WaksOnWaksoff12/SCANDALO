@@ -23,6 +23,16 @@ scans/original/*
 scans/processed/*
 !scans/processed/.gitkeep
 
+# YOLO dataset content (private source images/annotations/manifests/splits,
+# per Virgin 7 decision 8: keep all source datasets and original scans
+# outside Git) — keep placeholders only
+datasets/sessions/*
+!datasets/sessions/.gitkeep
+datasets/manifests/*
+!datasets/manifests/.gitkeep
+datasets/splits/*
+!datasets/splits/.gitkeep
+
 # Testing / tooling caches
 .pytest_cache/
 .mypy_cache/
