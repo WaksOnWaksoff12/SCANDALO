@@ -46,11 +46,17 @@ html, body {
   color: #ffe2e2;
 }
 
-.selection-info {
+#bottom-panels {
   position: absolute;
   bottom: 12px;
   left: 12px;
   max-width: min(480px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.selection-info {
   padding: 8px 14px;
   border-radius: 6px;
   background: rgba(20, 20, 22, 0.78);
@@ -63,6 +69,90 @@ html, body {
 
 .selection-info:empty {
   display: none;
+}
+
+.measurement-history-panel {
+  border-radius: 6px;
+  background: rgba(20, 20, 22, 0.78);
+  color: #e8e8ea;
+  font-size: 12.5px;
+  pointer-events: auto;
+  max-height: 180px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Hidden entirely until there is at least one entry -- an empty "History"
+   panel with disabled buttons would just be visual clutter on first load. */
+.measurement-history-panel.is-empty {
+  display: none;
+}
+
+.measurement-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.measurement-history-controls {
+  display: flex;
+  gap: 6px;
+}
+
+.measurement-history-controls button {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(40, 40, 44, 0.85);
+  color: #e8e8ea;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.measurement-history-controls button:hover:not(:disabled) {
+  background: rgba(60, 60, 66, 0.95);
+}
+
+.measurement-history-controls button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.measurement-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+}
+
+.measurement-history-list li {
+  padding: 5px 10px;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+  white-space: pre-line;
+  line-height: 1.35;
+}
+
+.measurement-history-list li:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* The entry currently shown on the viewer -- distinguished from the
+   rest of the (completed) history by a highlighted left border, never
+   confused with an in-progress selection (which has no history entry
+   at all until the backend confirms it). */
+.measurement-history-list li.is-active {
+  border-left-color: #e6cc1a;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.measurement-history-entry-warning {
+  color: #f5c76a;
 }
 
 .measurement-label {
@@ -241,4 +331,65 @@ html, body {
   margin-top: 6px;
   font-size: 12px;
   color: #c7cdd0;
+}
+
+/* Virgin 10 (Checkpoint 3): narrower-screen layout. Approved
+   requirement: "dimension labels, evidence panels, and ruler controls
+   do not excessively overlap" on narrower screens. The toolbar moves
+   from the top-right corner to a full-width band BELOW the status bar
+   (rather than staying at the bottom, where its own wrapped height is
+   not known in advance and would otherwise have to be guessed to avoid
+   colliding with the bottom info panels) and wraps onto multiple rows
+   instead of being forced into one. The two bottom info stacks
+   (#bottom-panels and the evidence panel) stay anchored to the bottom
+   of the screen, each full-width, with the evidence panel positioned
+   above a conservatively-sized budget for #bottom-panels' own capped
+   height -- the same elements, same IDs, same JS, only their CSS
+   placement changes. */
+@media (max-width: 820px) {
+  .toolbar {
+    left: 12px;
+    right: 12px;
+    top: 72px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .toolbar select {
+    max-width: 160px;
+  }
+
+  #bottom-panels {
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+
+  .selection-info {
+    max-height: 140px;
+    overflow-y: auto;
+  }
+
+  .measurement-history-panel {
+    max-height: 170px;
+  }
+
+  .dimension-evidence-panel {
+    left: 12px;
+    right: 12px;
+    max-width: none;
+    bottom: 342px;
+    max-height: min(200px, calc(100vh - 410px));
+  }
+}
+
+@media (max-width: 480px) {
+  /* A very narrow phone-width status bar can itself wrap onto two
+     lines (seen in manual verification: "Scan: NAME (coordinate units:
+     unverified)" alone takes two lines around 375px wide) -- push the
+     toolbar down further so it clears that, rather than reusing the
+     820px breakpoint's tighter offset. */
+  .toolbar {
+    top: 112px;
+  }
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatDistanceLabel, formatMeasurementSummaryLines, formatSignificant } from "../src/labelFormat.js";
+import {
+  formatDistanceLabel,
+  formatMeasurementSummaryLines,
+  formatProvenanceLines,
+  formatSignificant,
+} from "../src/labelFormat.js";
 
 describe("formatSignificant", () => {
   it("rounds to 6 significant figures by default", () => {
@@ -49,5 +54,34 @@ describe("formatMeasurementSummaryLines", () => {
   it("handles a response with no warnings key at all", () => {
     const report = { measurement: { distance: 1 }, metadata: { coordinate_units: "unverified" } };
     expect(formatMeasurementSummaryLines(report)).toEqual(["Distance: 1 (unverified)"]);
+  });
+});
+
+describe("formatProvenanceLines", () => {
+  it("shows both endpoints' real provenance and the no-snapping note when both are observed points", () => {
+    const report = {
+      endpoints: {
+        point_a: { provenance: "observed_point" },
+        point_b: { provenance: "observed_point" },
+      },
+    };
+    expect(formatProvenanceLines(report)).toEqual([
+      "Point A provenance: observed_point",
+      "Point B provenance: observed_point",
+      "No plane snapping was applied (not available via the web API in this build).",
+    ]);
+  });
+
+  it("omits the no-snapping note when a provenance is not observed_point", () => {
+    const report = {
+      endpoints: {
+        point_a: { provenance: "projected_point" },
+        point_b: { provenance: "observed_point" },
+      },
+    };
+    expect(formatProvenanceLines(report)).toEqual([
+      "Point A provenance: projected_point",
+      "Point B provenance: observed_point",
+    ]);
   });
 });

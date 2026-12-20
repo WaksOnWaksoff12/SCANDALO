@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { emptySelection, isComplete, nextSelectionState } from "../src/selectionState.js";
+import {
+  emptySelection,
+  isComplete,
+  nextSelectionState,
+  selectionStage,
+  SELECTION_STAGE_AWAITING_A,
+  SELECTION_STAGE_AWAITING_B,
+  SELECTION_STAGE_COMPLETE,
+} from "../src/selectionState.js";
 
 describe("nextSelectionState", () => {
   it("a null pick (empty selection) leaves the state unchanged", () => {
@@ -41,5 +49,19 @@ describe("isComplete", () => {
 
   it("is true once both points are set", () => {
     expect(isComplete({ a: 1, b: 2 })).toBe(true);
+  });
+});
+
+describe("selectionStage", () => {
+  it("is awaiting_point_a when a is null", () => {
+    expect(selectionStage(emptySelection())).toBe(SELECTION_STAGE_AWAITING_A);
+  });
+
+  it("is awaiting_point_b when a is set but b is null", () => {
+    expect(selectionStage({ a: 5, b: null })).toBe(SELECTION_STAGE_AWAITING_B);
+  });
+
+  it("is complete when both are set", () => {
+    expect(selectionStage({ a: 5, b: 9 })).toBe(SELECTION_STAGE_COMPLETE);
   });
 });

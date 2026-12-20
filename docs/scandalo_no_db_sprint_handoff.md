@@ -4,7 +4,8 @@
 point (77% context) immediately after Checkpoint 1 was committed and
 verified, before Checkpoint 2 was started. Updated after Checkpoint 2
 (Virgin 8 GPU preparation) was completed, tested, and committed — see
-§4.**
+§4. Updated again after Checkpoint 3 (Virgin 10 geometry-only Magic
+Ruler) was completed, tested, and committed — see §5.**
 
 ## 0. Resume instructions (read first)
 
@@ -13,14 +14,16 @@ verified, before Checkpoint 2 was started. Updated after Checkpoint 2
    `git log --oneline -3`).
 3. Read `CLAUDE.md` and `docs/virgin1_handoff.md` through
    `docs/virgin7_handoff.md` plus this document — do not start Checkpoint
-   3 work without them.
+   4 work without them.
 4. **Checkpoint 2 (Virgin 8 GPU preparation) is DONE** — see §4 for the
    full verification results and commit hash. **`.venv-ai` now has a
    real, verified, CUDA-enabled PyTorch install (`torch==2.16.0+cu132`)**;
    do not recreate it.
-5. Next task is **Checkpoint 3 (Virgin 10 geometry-only Magic Ruler)** —
-   see §5.
-6. Everything here is on the feature branch, not `main`, and not pushed.
+5. **Checkpoint 3 (Virgin 10 geometry-only Magic Ruler) is DONE** — see
+   §5 for what was built, manually verified, and its commit hash.
+6. Next task is **Checkpoint 4 (Virgin 11 dimensional-comparison
+   foundation)** — see §6.
+7. Everything here is on the feature branch, not `main`, and not pushed.
    Do not push or merge without the project owner's explicit review.
 
 ## 1. Git state at handoff
@@ -99,9 +102,9 @@ their validation results rather than rebuilding any of them.
 1. **Virgin 7 completion** — DONE (§2).
 2. **Virgin 8 preparation** — GPU/AI infrastructure, no real training.
    DONE; see §4.
-3. **Virgin 10 geometry-only Magic Ruler** — frontend/backend
-   measurement-workflow improvements, backend-authoritative geometry
-   preserved. Not started.
+3. **Virgin 10 geometry-only Magic Ruler** — frontend measurement-
+   workflow improvements, backend-authoritative geometry preserved.
+   DONE; see §5.
 4. **Virgin 11 dimensional-comparison foundation** — deterministic
    design-vs-scan comparison module, strict unit/tolerance handling. Not
    started.
@@ -239,9 +242,9 @@ never raise for an expected/absent-dependency condition):
    time (no `backend/tests`-only guard), so it is a convention documented
    in the module docstring, not a hard constraint.
 
-## 5. Checkpoint 3 — Virgin 10 geometry-only Magic Ruler (NOT STARTED)
+## 5. Checkpoint 3 — Virgin 10 geometry-only Magic Ruler (DONE, committed)
 
-Frontend/backend measurement-workflow improvements, once resumed:
+Frontend-only measurement-workflow improvements. Scope, as approved:
 
 - Preserve backend-authoritative geometric measurements — never
   duplicate measurement logic in JavaScript.
@@ -259,6 +262,127 @@ Frontend/backend measurement-workflow improvements, once resumed:
   must not imply otherwise.
 - Avoid measurement labels obscuring geometry.
 - Preserve existing backend APIs and geometry behavior exactly.
+
+### 5.1 What was inspected first
+
+Read `docs/virgin4_handoff.md` through `docs/virgin6_handoff.md` and the
+entire `website/src/` + `website/tests/` tree before changing anything.
+Key findings that shaped every decision below:
+
+- **No backend route exposes manual plane-snapping.**
+  `backend/web/measurement_routes.py`'s own docstring states this as a
+  deliberate scope boundary: the picker only ever produces an
+  `OBSERVED_POINT` (a raw cloud index), and `measurements/plane_snapping.py`
+  (real, tested, used by `cli_measure.py --snap-*`) is never called from
+  the web API. So a UI "snap toggle" for manual picks would control
+  nothing real — per the approved requirement ("do not invent planes or
+  pretend snapping succeeded"), no such control was added. Instead, the
+  real `provenance` field the backend already returns per endpoint
+  (`"observed_point"` today, always) is now surfaced honestly, with an
+  explicit note that snapping is not wired into this endpoint — see
+  `formatProvenanceLines` below.
+- The Virgin 6 automatic dimension-candidate overlay (plane-pair
+  evidence, provenance, graceful "no report available" handling) was
+  already fully implemented and is the real plane-related functionality
+  the backend supports end-to-end through the web API — left unchanged,
+  verified still working.
+- `selectionState.js`/`pickDecision.js`/`picking.js` already separated
+  pure, unit-tested logic from Three.js/DOM glue (which the project's own
+  convention leaves to manual browser verification, e.g. `picking.js`'s
+  own comment on `resolvePickedIndex`); every new behavior below follows
+  that same split.
+
+### 5.2 What was built
+
+| File | What changed / was added |
+|---|---|
+| `website/src/selectionState.js` | Added `selectionStage()` + three stage constants — a pure classification of the current pick state ("awaiting point A" / "awaiting point B" / "complete"), so the UI can state outright what a click does next. |
+| `website/src/picking.js` | Added `shouldShowPreviewSegment(anchorIndex, hoverIndex)` — the pure decision behind the new hover "rubber band" preview (true only for two distinct real indices). |
+| `website/src/measurementHistory.js` (new) | Pure state module for the measurement-history list: `makeHistoryEntry`, `pushEntry` (caps at `MAX_HISTORY_ENTRIES=50`, drops oldest), `undoLast`, `clearHistory`, `findEntryById`, `isMostRecent`. An entry is only ever constructed from fields the caller already has from a confirmed backend response — this module never computes or guesses one. |
+| `website/src/labelFormat.js` | Added `formatProvenanceLines(report)` — shows each endpoint's real `provenance` from the backend response, plus an explicit "no plane snapping was applied (not available via the web API in this build)" note when both are `observed_point` (see §5.1). |
+| `website/src/viewer.js` | Added a hover marker (cyan, semi-transparent sphere at the point currently under the cursor — cleared during a drag, via `event.buttons`) and a dashed, non-authoritative "rubber band" preview segment from point A to the hovered point while awaiting point B. Both are purely visual (`setPreviewAnchorIndex`, internal `_hoverIndex`); neither touches the real marker/segment/label code path, which still only ever reflects a backend-confirmed measurement or history entry. Hover raycasting is throttled to once per animation frame. |
+| `website/src/main.js` | Wires the history panel (render, undo, clear, click-to-view-an-entry), the new stage/provenance text, and the hover-preview anchor. **A real pre-existing bug was found and fixed during manual verification**: once a measurement was complete, a click that hit empty space (a true no-op pick, per `selectionState.js`'s own documented contract) still re-ran `runMeasurement()` on the unchanged selection, because the handler checked only `isComplete()`, which stays true across a no-op. This silently re-measured the same two points and (once the history list existed to show it) surfaced as a confusing duplicate entry. Fixed by checking reference equality (`selection === previousSelection`) to detect a genuine no-op and skip entirely — this relies on `nextSelectionState`'s already-tested `toBe` contract, not a new assumption. |
+| `website/index.html`, `website/src/style.css` | New `#bottom-panels` wrapper (selection-info + the new history panel, stacked) and a `@media (max-width: 820px)` / `(max-width: 480px)` responsive layout: the toolbar moves to a full-width band below the status bar and wraps, instead of staying at a fixed corner where its own (unpredictable) wrapped height would collide with the bottom panels. |
+| `website/tests/*.test.js` | 21 new tests: `selectionStage` (3), `shouldShowPreviewSegment` (4), `measurementHistory.js` (11), `formatProvenanceLines` (2), `formatProvenanceLines`-adjacent import updates. `viewer.js`'s new hover/preview *rendering* code is Three.js/DOM glue and, per the project's existing convention (see `picking.js`'s own comment on `resolvePickedIndex`), is manually verified in-browser rather than unit tested — see §5.3. |
+
+### 5.3 Manual browser verification (done this session)
+
+No real scan data exists on this machine (§9). Per the approved
+instructions, a small, clearly-synthetic point cloud (4000 random
+points, `np.random.default_rng(42)`, two roughly-planar slabs) was
+generated **only for this manual check**, loaded via the dev server +
+Flask backend running locally, and then deleted — `scans/processed/` is
+gitignored either way, so it was never at risk of being committed, and
+it never stood in for real scan validation.
+
+Verified, with screenshots, in the Browser pane:
+
+- Hovering shows the new cyan hover marker at the actual nearest point
+  (confirmed both "miss" and "hit" cases).
+- Picking point A, then hovering a second point, shows the dashed cyan
+  preview segment between them; it disappears when nothing is hovered.
+- Completing a measurement shows the real backend-confirmed distance,
+  provenance lines, and segment/label exactly as before, PLUS a new
+  history entry.
+- A second measurement adds a second entry (newest first in the list).
+- Clicking an older history entry re-displays it on the viewer without a
+  new backend call, and highlights it in the list.
+- "Undo last" removes only the most recent entry, and only clears the
+  on-screen display if that entry was the one being shown (verified both
+  branches).
+- "Clear" empties the history and resets the viewer to an empty
+  selection.
+- The empty-click duplicate-entry bug (§5.2) was reproduced, then
+  re-verified fixed after the patch, by reloading and repeating the
+  exact same click sequence.
+- Responsive layout checked at 375×812 (mobile preset): toolbar moved
+  below the status bar and wrapped; bottom panels and the evidence panel
+  stacked without visually overlapping, both in the empty state and with
+  a history entry present.
+- Switching scans (re-verified via `loadScan`'s existing test coverage
+  plus reading the code path) clears the history list, since point
+  indices are not comparable across different clouds.
+
+**Not re-verified live in-browser this session** (unrelated to this
+change, and would need a generated report file to exercise): the Virgin
+6 automatic dimension-candidate overlay's actual on-screen rendering.
+`viewer.js`'s `showDimensionCandidates`/`clearDimensionCandidates`/
+`setDimensionCandidatesVisible` methods were not modified by this
+checkpoint (only new, separate hover/preview state was added alongside
+them), and `dimensionOverlay.js`/`main.js`'s candidate-handling code
+paths are unchanged, so no regression is expected there — but this is a
+code-reading argument, not a fresh manual observation, stated here
+rather than implied.
+
+**Manual validation instructions for when a real scan is available**:
+run `backend/cli_preprocess.py` to produce a real processed `.ply` under
+`scans/processed/`, start `backend/server.py` and the `website/` dev
+server (`npm run dev`), open the viewer, and repeat the checks in this
+section against the real barracks geometry once it exists (see
+`docs/virgin7_aspire_scan_restore.md` for recovering it).
+
+### 5.4 Test results
+
+- Frontend: **63/63** Vitest tests passed (42 baseline + 21 new);
+  `npm run build` succeeded (same pre-existing >500KB chunk-size
+  advisory, not an error).
+- Full Python suite (unaffected — this checkpoint is frontend-only, rerun
+  to confirm no regression): **709 passed, 25 skipped, 0 failed**.
+
+### 5.5 Known limitations
+
+1. Manual plane-snapping is still not exposed through the web API (§5.1)
+   — this was a deliberate non-change, not an oversight. The honest
+   provenance note is the extent of this checkpoint's "snapping" surface.
+2. The hover marker/preview segment raycasts the whole point cloud once
+   per animation frame while the mouse moves over the canvas; untested
+   against a cloud far larger than this session's synthetic fixture or
+   `barracks_cloud.ply` — flagged as a thing to profile once a large
+   real scan is available, same spirit as `picking.js`'s own existing
+   "may need per-scan tuning" flag for the pick threshold.
+3. Measurement history is in-memory only (a page reload loses it) and is
+   cleared on every scan switch by design (§5.2) — there is no
+   persistence layer for it, and none was requested.
 
 ## 6. Checkpoint 4 — Virgin 11 dimensional-comparison foundation (NOT STARTED)
 

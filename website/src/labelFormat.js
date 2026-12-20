@@ -31,3 +31,26 @@ export function formatMeasurementSummaryLines(report) {
   }
   return lines;
 }
+
+/**
+ * Virgin 10 (Checkpoint 3). The actual per-endpoint provenance the
+ * backend recorded (`MeasurementPoint.provenance` -- "observed_point",
+ * "user_coordinate", or "projected_point", see
+ * backend/measurements/measurement_point.py's EndpointProvenance), read
+ * directly from the report, never guessed by this frontend. Today the
+ * web measurement endpoint only ever produces "observed_point" (manual
+ * plane-snapping is not wired into it -- see
+ * backend/web/measurement_routes.py's own scope-boundary docstring), so
+ * this line is also the honest place to say snapping is not in effect,
+ * rather than showing a snap control that would not do anything.
+ * @param {object} report MeasurementReport.to_dict()
+ */
+export function formatProvenanceLines(report) {
+  const a = report.endpoints.point_a.provenance;
+  const b = report.endpoints.point_b.provenance;
+  const lines = [`Point A provenance: ${a}`, `Point B provenance: ${b}`];
+  if (a === "observed_point" && b === "observed_point") {
+    lines.push("No plane snapping was applied (not available via the web API in this build).");
+  }
+  return lines;
+}

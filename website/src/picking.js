@@ -44,3 +44,21 @@ export function resolvePickedIndex(raycaster, pointsObject) {
   if (intersections.length === 0) return null;
   return intersections[0].index;
 }
+
+/**
+ * Virgin 10 (Checkpoint 3). Pure decision for the Magic Ruler's "rubber
+ * band" preview segment (point A -> the point currently under the
+ * cursor, before point B has been picked): shown only when there is
+ * both a real anchor and a real hovered point, and they are not the
+ * same point (a preview of zero length would just be visual noise, and
+ * per the approved requirement this must never be confused with an
+ * actual, backend-confirmed measurement).
+ * @param {number|null} anchorIndex
+ * @param {number|null} hoverIndex
+ * @returns {boolean}
+ */
+export function shouldShowPreviewSegment(anchorIndex, hoverIndex) {
+  if (anchorIndex === null || anchorIndex === undefined) return false;
+  if (hoverIndex === null || hoverIndex === undefined) return false;
+  return anchorIndex !== hoverIndex;
+}

@@ -16,7 +16,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PLYLoader } from "three/examples/jsm/loaders/PLYLoader.js";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { wasClick } from "./pickDecision.js";
-import { pickingThresholdFor, resolvePickedIndex } from "./picking.js";
+import { pickingThresholdFor, resolvePickedIndex, shouldShowPreviewSegment } from "./picking.js";
 
 const BACKGROUND_COLOR = 0x202225;
 const POINT_COLOR = 0xbfc3c9;
@@ -34,6 +34,30 @@ const CAMERA_FIT_MARGIN = 1.6;
 const MARKER_COLORS = { a: 0xe61a1a, b: 0x1a66e6 };
 const MARKER_RADIUS_FRACTION_OF_DIAGONAL = 0.012;
 const MIN_MARKER_RADIUS = 1e-6;
+
+// Virgin 10 (Checkpoint 3): hover feedback, so a user can see which
+// point would be picked before clicking (approved "improve hover/click
+// feedback without changing authoritative point coordinates" -- this
+// marker is purely visual and never itself resolves a measurement).
+// A pale cyan, deliberately distinct from the point cloud's own neutral
+// grey (POINT_COLOR), the red/blue A/B markers, the yellow manual
+// segment, and the green/teal automatic-candidate palette below, so it
+// reads clearly as "hovered, not yet a commitment" against any of them.
+const HOVER_MARKER_COLOR = 0x7fe0f5;
+const HOVER_MARKER_OPACITY = 0.85;
+const HOVER_MARKER_RADIUS_FRACTION_OF_DIAGONAL = 0.009;
+const MIN_HOVER_MARKER_RADIUS = 1e-6;
+
+// The "rubber band" preview segment from point A to the currently
+// hovered point, shown only while awaiting point B (see
+// picking.js's shouldShowPreviewSegment). A plain THREE.Line (not the
+// solid cylinder the real, backend-confirmed segment uses below) is a
+// deliberate visual difference: this line is never a measurement, only
+// a non-authoritative preview of where a click would currently land.
+const PREVIEW_SEGMENT_COLOR = 0x7fe0f5;
+const PREVIEW_SEGMENT_OPACITY = 0.7;
+const PREVIEW_DASH_SIZE_FRACTION_OF_DIAGONAL = 0.01;
+const MIN_PREVIEW_DASH_SIZE = 1e-6;
 
 // The measurement segment between A and B. A thin cylinder, not a
 // THREE.Line -- most platforms' WebGL implementations ignore
@@ -110,6 +134,17 @@ export class ScanViewer {
     this._markers = { a: null, b: null };
     this._measurementSegment = null;
     this._measurementLabel = null;
+    // Virgin 10 (Checkpoint 3): hover marker + "rubber band" preview
+    // segment state. `_previewAnchorIndex` is set by the consumer
+    // (main.js, via setPreviewAnchorIndex) to the point-A index while a
+    // second pick is pending, and to null otherwise -- this class never
+    // reads selectionState.js itself (same ownership split as markers).
+    this._hoverMarker = null;
+    this._hoverIndex = null;
+    this._previewAnchorIndex = null;
+    this._previewSegment = null;
+    this._hoverRafPending = false;
+    this._pendingHoverClientPos = null;
     // Stage 6E: one Group holding every candidate's endpoint spheres,
     // connecting cylinder, and CSS2D label -- built once per fetched
     // report (showDimensionCandidates) and only ever toggled visible/
@@ -129,8 +164,12 @@ export class ScanViewer {
     this._pointerDownPosition = null;
     this._onPointerDown = this._onPointerDown.bind(this);
     this._onPointerUp = this._onPointerUp.bind(this);
+    this._onPointerMove = this._onPointerMove.bind(this);
+    this._onPointerLeave = this._onPointerLeave.bind(this);
     this.renderer.domElement.addEventListener("pointerdown", this._onPointerDown);
     this.renderer.domElement.addEventListener("pointerup", this._onPointerUp);
+    this.renderer.domElement.addEventListener("pointermove", this._onPointerMove);
+    this.renderer.domElement.addEventListener("pointerleave", this._onPointerLeave);
 
     this._onResize = this._onResize.bind(this);
     this._onResize();
@@ -171,6 +210,151 @@ export class ScanViewer {
     if (this.onPointClicked) this.onPointClicked(pickedIndex);
   }
 
+  /**
+   * Throttled to at most once per animation frame (via
+   * requestAnimationFrame), since raycasting against every point in the
+   * cloud on every raw 'pointermove' event would otherwise run far more
+   * often than the screen can even redraw. While a mouse button is held
+   * down (`event.buttons !== 0`) -- i.e. an OrbitControls drag is likely
+   * in progress -- the hover marker is cleared instead of updated, so it
+   * never fights the camera gesture for attention.
+   */
+  _onPointerMove(event) {
+    if (!this.pointCloud || !this._currentBoundingBox || event.buttons !== 0) {
+      this._clearHoverMarker();
+      return;
+    }
+    this._pendingHoverClientPos = { x: event.clientX, y: event.clientY };
+    if (this._hoverRafPending) return;
+    this._hoverRafPending = true;
+    requestAnimationFrame(() => {
+      this._hoverRafPending = false;
+      if (this._disposed) return;
+      this._updateHoverFromClientPos(this._pendingHoverClientPos);
+    });
+  }
+
+  _onPointerLeave() {
+    this._clearHoverMarker();
+  }
+
+  _updateHoverFromClientPos(clientPos) {
+    if (!this.pointCloud || !this._currentBoundingBox || !clientPos) {
+      this._clearHoverMarker();
+      return;
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const pointerNdc = new THREE.Vector2(
+      ((clientPos.x - rect.left) / rect.width) * 2 - 1,
+      -((clientPos.y - rect.top) / rect.height) * 2 + 1,
+    );
+    this._raycaster.setFromCamera(pointerNdc, this.camera);
+
+    const size = new THREE.Vector3();
+    this._currentBoundingBox.getSize(size);
+    this._raycaster.params.Points.threshold = pickingThresholdFor(size.length());
+
+    const hoverIndex = resolvePickedIndex(this._raycaster, this.pointCloud);
+    this._setHoverIndex(hoverIndex);
+  }
+
+  _setHoverIndex(hoverIndex) {
+    this._hoverIndex = hoverIndex;
+    this._refreshHoverMarker();
+    this._refreshPreviewSegment();
+  }
+
+  _refreshHoverMarker() {
+    this._clearHoverMarkerMesh();
+    const coordinate = this.getPointCoordinate(this._hoverIndex);
+    if (!coordinate) return;
+
+    const size = new THREE.Vector3();
+    const diagonal = this._currentBoundingBox ? this._currentBoundingBox.getSize(size).length() : 1;
+    const radius = Math.max(diagonal * HOVER_MARKER_RADIUS_FRACTION_OF_DIAGONAL, MIN_HOVER_MARKER_RADIUS);
+
+    const marker = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 12, 12),
+      new THREE.MeshBasicMaterial({
+        color: HOVER_MARKER_COLOR,
+        transparent: true,
+        opacity: HOVER_MARKER_OPACITY,
+        depthTest: false,
+      }),
+    );
+    marker.position.set(coordinate[0], coordinate[1], coordinate[2]);
+    marker.renderOrder = 1;
+    this.scene.add(marker);
+    this._hoverMarker = marker;
+  }
+
+  _clearHoverMarkerMesh() {
+    if (!this._hoverMarker) return;
+    this.scene.remove(this._hoverMarker);
+    this._hoverMarker.geometry.dispose();
+    this._hoverMarker.material.dispose();
+    this._hoverMarker = null;
+  }
+
+  _clearHoverMarker() {
+    this._hoverIndex = null;
+    this._clearHoverMarkerMesh();
+    this._refreshPreviewSegment();
+  }
+
+  /**
+   * Sets the point-A-equivalent anchor for the "rubber band" preview
+   * segment (see shouldShowPreviewSegment in picking.js). main.js calls
+   * this whenever selection state changes: the point-A index while a
+   * second pick is pending, or null once a measurement is complete, has
+   * not started, or the user is instead viewing a measurement-history
+   * entry (never during those cases -- a preview only makes sense while
+   * actually awaiting point B of a NEW selection).
+   */
+  setPreviewAnchorIndex(index) {
+    this._previewAnchorIndex = index === undefined ? null : index;
+    this._refreshPreviewSegment();
+  }
+
+  _refreshPreviewSegment() {
+    this._clearPreviewSegment();
+    if (!shouldShowPreviewSegment(this._previewAnchorIndex, this._hoverIndex)) return;
+
+    const coordA = this.getPointCoordinate(this._previewAnchorIndex);
+    const coordB = this.getPointCoordinate(this._hoverIndex);
+    if (!coordA || !coordB) return;
+
+    const size = new THREE.Vector3();
+    const diagonal = this._currentBoundingBox ? this._currentBoundingBox.getSize(size).length() : 1;
+    const dashSize = Math.max(diagonal * PREVIEW_DASH_SIZE_FRACTION_OF_DIAGONAL, MIN_PREVIEW_DASH_SIZE);
+
+    const geometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(...coordA),
+      new THREE.Vector3(...coordB),
+    ]);
+    const material = new THREE.LineDashedMaterial({
+      color: PREVIEW_SEGMENT_COLOR,
+      transparent: true,
+      opacity: PREVIEW_SEGMENT_OPACITY,
+      dashSize,
+      gapSize: dashSize,
+      depthTest: false,
+    });
+    const line = new THREE.Line(geometry, material);
+    line.computeLineDistances();
+    line.renderOrder = 1;
+    this.scene.add(line);
+    this._previewSegment = line;
+  }
+
+  _clearPreviewSegment() {
+    if (!this._previewSegment) return;
+    this.scene.remove(this._previewSegment);
+    this._previewSegment.geometry.dispose();
+    this._previewSegment.material.dispose();
+    this._previewSegment = null;
+  }
+
   _onResize() {
     const width = this.container.clientWidth || 1;
     const height = this.container.clientHeight || 1;
@@ -207,6 +391,8 @@ export class ScanViewer {
     this.clearMeasurementVisuals();
     this.clearDimensionCandidates();
     this._clearCurrentPointCloud();
+    this._previewAnchorIndex = null;
+    this._clearHoverMarker();
 
     const material = new THREE.PointsMaterial({
       color: POINT_COLOR,
@@ -559,10 +745,14 @@ export class ScanViewer {
     window.removeEventListener("resize", this._onResize);
     this.renderer.domElement.removeEventListener("pointerdown", this._onPointerDown);
     this.renderer.domElement.removeEventListener("pointerup", this._onPointerUp);
+    this.renderer.domElement.removeEventListener("pointermove", this._onPointerMove);
+    this.renderer.domElement.removeEventListener("pointerleave", this._onPointerLeave);
     this.clearMarkers();
     this.clearMeasurementVisuals();
     this.clearDimensionCandidates();
     this._clearCurrentPointCloud();
+    this._previewAnchorIndex = null;
+    this._clearHoverMarker();
     this.controls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

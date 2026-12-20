@@ -2,8 +2,15 @@ import "./style.css";
 import { ScanViewer } from "./viewer.js";
 import { listScans, fetchScanArrayBuffer, measureScan, fetchDimensionCandidates, ApiError } from "./api.js";
 import { pickDefaultScan } from "./scanSelection.js";
-import { emptySelection, isComplete, nextSelectionState } from "./selectionState.js";
-import { formatDistanceLabel, formatMeasurementSummaryLines } from "./labelFormat.js";
+import {
+  emptySelection,
+  isComplete,
+  nextSelectionState,
+  selectionStage,
+  SELECTION_STAGE_AWAITING_A,
+  SELECTION_STAGE_AWAITING_B,
+} from "./selectionState.js";
+import { formatDistanceLabel, formatMeasurementSummaryLines, formatProvenanceLines } from "./labelFormat.js";
 import {
   candidateSelectOptions,
   findCandidateByKey,
@@ -14,6 +21,15 @@ import {
   listAcceptedCandidates,
   listRejectedPairs,
 } from "./dimensionOverlay.js";
+import {
+  emptyHistory,
+  makeHistoryEntry,
+  pushEntry,
+  undoLast,
+  clearHistory,
+  findEntryById,
+  isMostRecent,
+} from "./measurementHistory.js";
 
 const ALL_DIMENSION_CANDIDATES = "all";
 
@@ -25,6 +41,10 @@ const container = document.getElementById("viewer-container");
 const dimensionOverlayToggleEl = document.getElementById("dimension-overlay-toggle");
 const dimensionCandidateSelectEl = document.getElementById("dimension-candidate-select");
 const dimensionEvidencePanelEl = document.getElementById("dimension-evidence-panel");
+const measurementHistoryPanelEl = document.getElementById("measurement-history-panel");
+const measurementHistoryListEl = document.getElementById("measurement-history-list");
+const measurementHistoryUndoButton = document.getElementById("measurement-history-undo");
+const measurementHistoryClearButton = document.getElementById("measurement-history-clear");
 
 function setStatus(message, isError = false) {
   statusEl.textContent = message;
@@ -43,8 +63,23 @@ function formatPointLine(label, index) {
   return `Point ${label.toUpperCase()}: index ${index} @ (${coordinateText})`;
 }
 
+/** Virgin 10 (Checkpoint 3): an explicit "what a click does right now"
+ * line (approved requirement "show current selection state clearly"),
+ * derived purely from selectionStage() -- never duplicated ad hoc. */
+function formatStageLine(state) {
+  const stage = selectionStage(state);
+  if (stage === SELECTION_STAGE_AWAITING_A) return "Click a point on the scan to set point A.";
+  if (stage === SELECTION_STAGE_AWAITING_B) return "Click a second point to set point B and measure.";
+  return "Measurement complete. Click any point to start a new one.";
+}
+
 function renderSelection(extraLines = []) {
-  const lines = [formatPointLine("a", selection.a), formatPointLine("b", selection.b), ...extraLines];
+  const lines = [
+    formatStageLine(selection),
+    formatPointLine("a", selection.a),
+    formatPointLine("b", selection.b),
+    ...extraLines,
+  ];
   selectionInfoEl.classList.remove("error");
   selectionInfoEl.textContent = lines.join("\n");
 }
@@ -62,6 +97,8 @@ function setControlsBusy(busy) {
   scanSelectEl.disabled = busy || scanSelectEl.options.length === 0;
   dimensionOverlayToggleEl.disabled = busy || dimensionCandidatesReport === null;
   dimensionCandidateSelectEl.disabled = busy || dimensionCandidatesReport === null;
+  measurementHistoryUndoButton.disabled = busy || measurementHistory.length === 0;
+  measurementHistoryClearButton.disabled = busy || measurementHistory.length === 0;
 }
 
 function clearChildren(el) {
@@ -187,10 +224,100 @@ function populateDimensionCandidateSelect(report) {
   dimensionCandidateSelectEl.value = ALL_DIMENSION_CANDIDATES;
 }
 
+/**
+ * Virgin 10 (Checkpoint 3): the manual-measurement history list.
+ * `activeHistoryEntryId` is whichever entry is currently shown on the
+ * viewer -- either the most recent, backend-confirmed measurement, or
+ * an older entry the user clicked to revisit (see showHistoryEntry) --
+ * and is always kept in sync with what the 3D view actually displays,
+ * never a separate assumption about it.
+ */
+function renderHistoryList() {
+  measurementHistoryPanelEl.classList.toggle("is-empty", measurementHistory.length === 0);
+  clearChildren(measurementHistoryListEl);
+  // Newest first, so the entry just added is immediately visible without
+  // scrolling -- the list's internal storage order (oldest-first, for
+  // undoLast()'s "remove the last element" semantics) is unaffected.
+  for (const entry of [...measurementHistory].reverse()) {
+    const li = document.createElement("li");
+    li.textContent = `#${entry.id}: A(${entry.pointAIndex}) <-> B(${entry.pointBIndex}) = ${entry.distanceLabel}`;
+    if (entry.warnings.length > 0) {
+      li.textContent += ` (${entry.warnings.length} warning${entry.warnings.length === 1 ? "" : "s"})`;
+      li.classList.add("measurement-history-entry-warning");
+    }
+    li.classList.toggle("is-active", entry.id === activeHistoryEntryId);
+    li.addEventListener("click", () => showHistoryEntry(entry.id));
+    measurementHistoryListEl.appendChild(li);
+  }
+  measurementHistoryUndoButton.disabled = measurementHistory.length === 0;
+  measurementHistoryClearButton.disabled = measurementHistory.length === 0;
+}
+
+/** Re-displays a previously confirmed measurement from history on the
+ * viewer, without calling the backend again -- every number shown was
+ * already backend-confirmed when the entry was created. Only valid
+ * while the SAME scan that produced it is still loaded (its point
+ * indices mean nothing for a different cloud); loadScan() clears the
+ * whole history on every scan switch, so an entry for a stale scan can
+ * never be clicked in the first place. */
+function showHistoryEntry(id) {
+  const entry = findEntryById(measurementHistory, id);
+  if (!entry) return;
+
+  activeHistoryEntryId = id;
+  selection = { a: entry.pointAIndex, b: entry.pointBIndex };
+  viewer.setMarker("a", entry.pointAIndex);
+  viewer.setMarker("b", entry.pointBIndex);
+  viewer.setPreviewAnchorIndex(null);
+  viewer.showMeasurementSegment(entry.pointAIndex, entry.pointBIndex);
+  viewer.showMeasurementLabel(entry.pointAIndex, entry.pointBIndex, entry.distanceLabel);
+  renderSelection([
+    `Viewing history entry #${entry.id}.`,
+    `Distance: ${entry.distanceLabel}`,
+    `Point A provenance: ${entry.provenanceA}`,
+    `Point B provenance: ${entry.provenanceB}`,
+    ...entry.warnings.map((warning) => `Warning: ${warning}`),
+  ]);
+  renderHistoryList();
+}
+
+/** "Undo last": removes the most recent entry. If that entry is the one
+ * currently shown on the viewer, also clears the display back to an
+ * empty selection -- undoing a measurement that is on screen should not
+ * leave a stale "confirmed" view of something no longer in history. An
+ * older entry the user is instead viewing is left exactly as shown. */
+function undoLastMeasurement() {
+  if (measurementHistory.length === 0) return;
+  const wasShowingMostRecent = activeHistoryEntryId !== null && isMostRecent(measurementHistory, activeHistoryEntryId);
+  measurementHistory = undoLast(measurementHistory);
+  if (wasShowingMostRecent) {
+    activeHistoryEntryId = null;
+    selection = emptySelection();
+    viewer.clearMarkers();
+    viewer.clearMeasurementVisuals();
+    viewer.setPreviewAnchorIndex(null);
+    renderSelection();
+  }
+  renderHistoryList();
+}
+
+function clearAllHistory() {
+  measurementHistory = clearHistory();
+  activeHistoryEntryId = null;
+  selection = emptySelection();
+  viewer.clearMarkers();
+  viewer.clearMeasurementVisuals();
+  viewer.setPreviewAnchorIndex(null);
+  renderSelection();
+  renderHistoryList();
+}
+
 let selection = emptySelection();
 let currentScanName = null;
 let dimensionCandidatesReport = null;
 let selectedDimensionCandidateKey = ALL_DIMENSION_CANDIDATES;
+let measurementHistory = emptyHistory();
+let activeHistoryEntryId = null;
 // Guards against a stale measurement response winning a race against a
 // newer selection -- e.g. the user picks A, B (triggering a measure
 // call), then immediately starts a fresh selection, or switches scans,
@@ -218,6 +345,8 @@ dimensionCandidateSelectEl.addEventListener("change", () => {
   selectedDimensionCandidateKey = dimensionCandidateSelectEl.value;
   applyDimensionCandidateSelection();
 });
+measurementHistoryUndoButton.addEventListener("click", undoLastMeasurement);
+measurementHistoryClearButton.addEventListener("click", clearAllHistory);
 
 async function runMeasurement() {
   const thisToken = ++measurementRequestToken;
@@ -235,14 +364,50 @@ async function runMeasurement() {
 
   viewer.showMeasurementSegment(selection.a, selection.b);
   viewer.showMeasurementLabel(selection.a, selection.b, formatDistanceLabel(report));
-  renderSelection(formatMeasurementSummaryLines(report));
+  renderSelection([...formatMeasurementSummaryLines(report), ...formatProvenanceLines(report)]);
+
+  // Only now -- after the backend has actually confirmed this exact
+  // measurement -- does it become a history entry (approved requirement
+  // "keep history state consistent with backend-confirmed measurement
+  // results"). An in-progress selection never appears in this list.
+  const entry = makeHistoryEntry({
+    scanName: currentScanName,
+    pointAIndex: selection.a,
+    pointBIndex: selection.b,
+    distanceLabel: formatDistanceLabel(report),
+    coordinateUnits: report.metadata.coordinate_units,
+    provenanceA: report.endpoints.point_a.provenance,
+    provenanceB: report.endpoints.point_b.provenance,
+    warnings: report.warnings,
+  });
+  measurementHistory = pushEntry(measurementHistory, entry);
+  activeHistoryEntryId = entry.id;
+  renderHistoryList();
 }
 
 viewer.onPointClicked = (pickedIndex) => {
   const wasComplete = isComplete(selection);
+  const previousSelection = selection;
   selection = nextSelectionState(selection, pickedIndex);
+  // Bug fix (found during Checkpoint 3 manual verification): per
+  // selectionState.js's own documented contract, a pick that changes
+  // nothing (an empty click, or re-clicking point A again before B is
+  // set) returns the exact same object -- never a new one, even with
+  // identical field values (see its tests' use of `toBe`). Previously
+  // this handler only checked `isComplete`, which stays true across such
+  // a no-op once a measurement is already complete, so an empty click
+  // after finishing a measurement silently re-ran runMeasurement() on
+  // the unchanged selection -- a redundant backend call that, once the
+  // history list existed to show it, surfaced as a confusing duplicate
+  // entry for the exact same two points. Guarding on reference equality
+  // makes a genuine no-op a true no-op end to end.
+  if (selection === previousSelection) return;
+
   viewer.setMarker("a", selection.a);
   viewer.setMarker("b", selection.b);
+  // The "rubber band" preview only makes sense while a second pick is
+  // pending; null otherwise (no fresh selection yet, or just completed).
+  viewer.setPreviewAnchorIndex(selectionStage(selection) === SELECTION_STAGE_AWAITING_B ? selection.a : null);
 
   if (wasComplete && isComplete(selection) === false) {
     // A fresh selection just started (selectionState.js resets B to
@@ -250,6 +415,8 @@ viewer.onPointClicked = (pickedIndex) => {
     // than leaving a stale one on screen pointing at the old points.
     measurementRequestToken += 1; // invalidate any in-flight measurement
     viewer.clearMeasurementVisuals();
+    activeHistoryEntryId = null;
+    renderHistoryList();
   }
 
   if (isComplete(selection)) {
@@ -282,6 +449,13 @@ async function loadScan(scanName) {
   selection = emptySelection();
   renderSelection();
   setStatus(`Scan: ${scanName} (coordinate units: unverified)`);
+
+  // A history entry's point indices only mean anything for the cloud
+  // that produced them -- switching scans invalidates every prior entry,
+  // so the whole list (not just the on-screen display) is cleared here.
+  measurementHistory = clearHistory();
+  activeHistoryEntryId = null;
+  renderHistoryList();
 
   dimensionCandidatesReport = null;
   dimensionOverlayToggleEl.checked = false;

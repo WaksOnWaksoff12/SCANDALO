@@ -10,7 +10,19 @@
     <div id="app">
       <div id="viewer-container"></div>
       <div id="status-bar" class="status-bar" role="status"></div>
-      <div id="selection-info" class="selection-info" role="status"></div>
+      <div id="bottom-panels">
+        <div id="selection-info" class="selection-info" role="status"></div>
+        <div id="measurement-history-panel" class="measurement-history-panel is-empty">
+          <div class="measurement-history-header">
+            <span>Measurement history</span>
+            <span class="measurement-history-controls">
+              <button id="measurement-history-undo" type="button" disabled>Undo last</button>
+              <button id="measurement-history-clear" type="button" disabled>Clear</button>
+            </span>
+          </div>
+          <ul id="measurement-history-list" class="measurement-history-list"></ul>
+        </div>
+      </div>
       <div id="dimension-evidence-panel" class="dimension-evidence-panel" role="status"></div>
       <div id="toolbar" class="toolbar">
         <select id="scan-select" aria-label="Select scan"></select>
