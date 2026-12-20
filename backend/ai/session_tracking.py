@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, Optional, Sequence, Tuple, Union
 
 from ai.dataset_manifest import DatasetManifest
 
@@ -78,10 +78,20 @@ class SessionMetadata:
     default -- set a field to True or False only once someone has
     actually looked (e.g. opened the RTAB-Map .db and confirmed what it
     contains), never assumed from a session merely existing.
+
+    `structure_id` identifies which *physical structure* (building) this
+    session scanned. It is Optional[str] for the same reason the above
+    fields are tri-state: None means "not yet determined", never assumed.
+    Two sessions sharing the same non-None `structure_id` are known to be
+    the same physical structure; ai.dataset_split.plan_leakage_safe_split
+    uses this (via build_structure_map below) to keep them in the same
+    train/val/test split, closing the leakage gap that session-level-only
+    splitting cannot close on its own.
     """
 
     session_id: str
     source_description: str
+    structure_id: Optional[str] = None
     acquisition_date: Optional[str] = None
     has_raw_db: Optional[bool] = None
     has_rgb_frames: Optional[bool] = None
@@ -94,6 +104,7 @@ class SessionMetadata:
         return {
             "session_id": self.session_id,
             "source_description": self.source_description,
+            "structure_id": self.structure_id,
             "acquisition_date": self.acquisition_date,
             "has_raw_db": self.has_raw_db,
             "has_rgb_frames": self.has_rgb_frames,
@@ -109,6 +120,7 @@ class SessionMetadata:
             return SessionMetadata(
                 session_id=str(data["session_id"]),
                 source_description=str(data["source_description"]),
+                structure_id=data.get("structure_id"),
                 acquisition_date=data.get("acquisition_date"),
                 has_raw_db=data.get("has_raw_db"),
                 has_rgb_frames=data.get("has_rgb_frames"),
@@ -119,6 +131,35 @@ class SessionMetadata:
             )
         except KeyError as exc:
             raise SessionMetadataError(f"Session metadata missing required field: {exc}") from exc
+
+
+def build_structure_map(session_metadata: Sequence[SessionMetadata]) -> Dict[str, str]:
+    """Build a session_id -> structure_id map from `session_metadata`, for
+    use as ai.dataset_split.plan_leakage_safe_split's `structure_map`
+    argument.
+
+    A session whose `structure_id` is None (unknown) is simply omitted
+    from the returned map -- plan_leakage_safe_split treats an absent
+    entry as "identity unknown", never as "confirmed to be its own
+    separate structure".
+
+    Raises SessionMetadataError if two records for the same session_id
+    disagree about structure_id (two different non-None values). That is
+    a data-integrity bug in the metadata itself and is never silently
+    resolved one way.
+    """
+    resolved: Dict[str, str] = {}
+    for meta in session_metadata:
+        if not meta.structure_id:
+            continue
+        existing = resolved.get(meta.session_id)
+        if existing is not None and existing != meta.structure_id:
+            raise SessionMetadataError(
+                f"Conflicting structure_id for session {meta.session_id!r}: "
+                f"{existing!r} vs {meta.structure_id!r}."
+            )
+        resolved[meta.session_id] = meta.structure_id
+    return resolved
 
 
 def write_session_metadata(metadata: SessionMetadata, destination: Union[str, Path], overwrite: bool = False) -> Path:

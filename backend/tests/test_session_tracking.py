@@ -13,6 +13,7 @@ from ai.dataset_manifest import DatasetImage, new_manifest  # noqa: E402
 from ai.session_tracking import (  # noqa: E402
     SessionMetadata,
     SessionMetadataError,
+    build_structure_map,
     load_session_metadata,
     summarize_sessions,
     write_session_metadata,
@@ -83,6 +84,46 @@ class TestSessionMetadataRoundTrip(unittest.TestCase):
     def test_from_dict_missing_required_field_raises(self):
         with self.assertRaises(SessionMetadataError):
             SessionMetadata.from_dict({"session_id": "s1"})
+
+
+class TestBuildStructureMap(unittest.TestCase):
+    def test_known_structure_ids_are_mapped(self):
+        records = [
+            SessionMetadata(session_id="s1", source_description="d", structure_id="building_A"),
+            SessionMetadata(session_id="s2", source_description="d", structure_id="building_A"),
+            SessionMetadata(session_id="s3", source_description="d", structure_id="building_B"),
+        ]
+        self.assertEqual(
+            build_structure_map(records),
+            {"s1": "building_A", "s2": "building_A", "s3": "building_B"},
+        )
+
+    def test_unknown_structure_id_is_omitted_not_defaulted(self):
+        records = [
+            SessionMetadata(session_id="s1", source_description="d", structure_id="building_A"),
+            SessionMetadata(session_id="s2", source_description="d"),  # structure_id=None
+        ]
+        structure_map = build_structure_map(records)
+        self.assertIn("s1", structure_map)
+        self.assertNotIn("s2", structure_map)
+
+    def test_conflicting_structure_id_for_same_session_raises(self):
+        records = [
+            SessionMetadata(session_id="s1", source_description="d", structure_id="building_A"),
+            SessionMetadata(session_id="s1", source_description="d", structure_id="building_B"),
+        ]
+        with self.assertRaises(SessionMetadataError):
+            build_structure_map(records)
+
+    def test_repeated_identical_structure_id_is_not_a_conflict(self):
+        records = [
+            SessionMetadata(session_id="s1", source_description="d", structure_id="building_A"),
+            SessionMetadata(session_id="s1", source_description="d", structure_id="building_A"),
+        ]
+        self.assertEqual(build_structure_map(records), {"s1": "building_A"})
+
+    def test_empty_input_yields_empty_map(self):
+        self.assertEqual(build_structure_map([]), {})
 
 
 class TestSessionMetadataFileIO(unittest.TestCase):

@@ -96,6 +96,79 @@ class TestFewSessionsWarnings(unittest.TestCase):
         self.assertTrue(any("empty" in w for w in plan.warnings))
 
 
+class TestStructureLevelGrouping(unittest.TestCase):
+    """structure_map / strict_evaluation: the backward-compatible
+    structure-level grouping enhancement (Virgin 7 continuation)."""
+
+    def test_omitting_structure_map_is_unchanged_from_session_level(self):
+        sessions = [f"session_{i}" for i in range(9)]
+        plan_grouped_off = plan_leakage_safe_split(sessions, seed=5)
+        plan_explicit_none = plan_leakage_safe_split(sessions, seed=5, structure_map=None)
+        self.assertEqual(plan_grouped_off.assignments, plan_explicit_none.assignments)
+        # Every session is its own group when no structure_map is given.
+        self.assertEqual(plan_grouped_off.session_to_structure, {s: s for s in sessions})
+
+    def test_shared_structure_sessions_always_land_in_same_split(self):
+        # s1 and s2 are the same physical structure; every other session is
+        # its own, independent structure.
+        sessions = ["s1", "s2", "s3", "s4", "s5", "s6"]
+        structure_map = {"s1": "building_A", "s2": "building_A"}
+        for seed in range(20):
+            plan = plan_leakage_safe_split(sessions, seed=seed, structure_map=structure_map)
+            self.assertEqual(
+                plan.assignments["s1"],
+                plan.assignments["s2"],
+                f"seed={seed}: sessions sharing a known structure must share a split",
+            )
+
+    def test_unknown_identity_is_warned_and_treated_as_independent(self):
+        sessions = ["s1", "s2", "s3", "s4", "s5"]
+        structure_map = {"s1": "building_A"}  # s2..s5 are unknown
+        plan = plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map)
+        self.assertTrue(any("unknown structure identity" in w for w in plan.warnings))
+        # Unknown sessions remain their own group (singleton), not merged together.
+        self.assertEqual(plan.session_to_structure["s2"], "s2")
+        self.assertEqual(plan.session_to_structure["s3"], "s3")
+
+    def test_unknown_identity_raises_in_strict_evaluation_mode(self):
+        sessions = ["s1", "s2", "s3"]
+        structure_map = {"s1": "building_A"}  # s2, s3 unknown
+        with self.assertRaises(DatasetSplitError):
+            plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map, strict_evaluation=True)
+
+    def test_fully_known_structure_map_does_not_raise_in_strict_mode(self):
+        sessions = ["s1", "s2", "s3", "s4"]
+        structure_map = {"s1": "A", "s2": "A", "s3": "B", "s4": "C"}
+        plan = plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map, strict_evaluation=True)
+        self.assertEqual(plan.assignments["s1"], plan.assignments["s2"])
+
+    def test_single_structure_dataset_goes_entirely_to_train(self):
+        # Five sessions, but they are all the SAME physical structure.
+        sessions = ["s1", "s2", "s3", "s4", "s5"]
+        structure_map = {s: "only_building" for s in sessions}
+        plan = plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map)
+        self.assertEqual(plan.session_counts, {"train": 5, "val": 0, "test": 0})
+        self.assertTrue(any("1 distinct physical structure" in w for w in plan.warnings))
+        # Still no generalization claim being made.
+        self.assertTrue(
+            any("generalization" in w for w in plan.warnings) or any("held-out" in w for w in plan.warnings)
+        )
+
+    def test_grouping_is_deterministic_for_same_seed_and_map(self):
+        sessions = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]
+        structure_map = {"s1": "A", "s2": "A", "s3": "B", "s4": "B", "s5": "C"}
+        plan_a = plan_leakage_safe_split(sessions, seed=11, structure_map=structure_map)
+        plan_b = plan_leakage_safe_split(sessions, seed=11, structure_map=structure_map)
+        self.assertEqual(plan_a.assignments, plan_b.assignments)
+
+    def test_every_session_still_gets_exactly_one_assignment_when_grouped(self):
+        sessions = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]
+        structure_map = {"s1": "A", "s2": "A", "s3": "B", "s4": "B", "s5": "C", "s6": "C"}
+        plan = plan_leakage_safe_split(sessions, seed=4, structure_map=structure_map)
+        self.assertEqual(set(plan.assignments.keys()), set(sessions))
+        self.assertEqual(sum(plan.session_counts.values()), len(sessions))
+
+
 class TestApplySplitToManifest(unittest.TestCase):
     def test_partitions_images_by_session_assignment(self):
         manifest = new_manifest(
