@@ -157,6 +157,41 @@ files) in place:
    behavior, not a bug: a meaningful held-out evaluation needs several
    independently-scanned structures, which do not exist yet.
 
+### 4.1 Structure identity and dataset readiness checklist
+
+Session-level splitting alone cannot prevent leakage once more than one
+session scans the *same physical structure* -- nothing stops two
+correlated sessions of one building landing in different splits. Once
+more than one session exists:
+
+1. For each session, decide and record its `structure_id` in that
+   session's `session_meta.json` (`ai.session_tracking.SessionMetadata`)
+   -- an arbitrary, project-chosen string shared by every session of the
+   same physical structure. Leave it unset (`None`) if genuinely
+   undetermined; never guess one just to fill the field.
+2. Pass every known `session_meta.json` to the validator, once per file:
+   ```powershell
+   .venv\Scripts\python.exe backend\cli_validate_dataset.py datasets\manifests\<name>.json `
+     --classes datasets\classes.example.txt `
+     --session-metadata datasets\sessions\<session_a>\session_meta.json `
+     --session-metadata datasets\sessions\<session_b>\session_meta.json `
+     --report datasets\manifests\<name>_validation_report.json
+   ```
+   Sessions sharing a `structure_id` are then kept together in the same
+   split. Two files disagreeing about one session's `structure_id` fail
+   the run outright (exit code 1) rather than silently picking one.
+3. Add `--strict-structure-evaluation` once an evaluation claim actually
+   depends on confirmed leakage-safety, to fail instead of warn when any
+   session's structure identity is still unknown.
+4. Every run (with or without `--session-metadata`) prints a **Dataset
+   readiness** status -- `not_ready`, `ready_for_annotation`, or
+   `ready_for_splitting` (`ai.dataset_readiness`) -- composed from the
+   manifest/annotation validation, the split plan's own warnings, and
+   (when `--session-metadata` was given) which sessions still have no
+   metadata recorded at all. This is a structural checklist, not a
+   quality or generalization claim: `ready_for_splitting` means the data
+   is well-formed, never that a model trained on it will perform well.
+
 ## 5. What this protocol does not yet cover (explicitly out of scope)
 
 - Automated frame extraction from a `.db` (section 2.4) — needs a tool

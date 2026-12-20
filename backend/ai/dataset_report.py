@@ -17,6 +17,7 @@ from typing import List, Optional, Union
 
 from ai.annotation_validation import AnnotationValidationResult
 from ai.dataset_manifest import ManifestValidationResult, is_inside_raw_sessions_dir
+from ai.dataset_readiness import DatasetReadiness
 from ai.dataset_split import SplitPlan
 from ai.session_tracking import SessionSummary
 
@@ -57,6 +58,7 @@ class DatasetValidationReport:
     annotation_result: Optional[AnnotationValidationResult] = None
     session_summaries: List[SessionSummary] = field(default_factory=list)
     split_plan: Optional[SplitPlan] = None
+    readiness: Optional[DatasetReadiness] = None
     notes: List[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -70,6 +72,7 @@ class DatasetValidationReport:
             "annotation_validation": self.annotation_result.to_dict() if self.annotation_result else None,
             "session_summaries": [s.to_dict() for s in self.session_summaries],
             "split_plan": self.split_plan.to_dict() if self.split_plan else None,
+            "readiness": self.readiness.to_dict() if self.readiness else None,
             "notes": list(self.notes),
         }
 

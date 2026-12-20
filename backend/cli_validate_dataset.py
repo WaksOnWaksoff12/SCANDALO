@@ -4,6 +4,7 @@ Usage:
     python backend/cli_validate_dataset.py <manifest_path> --classes PATH
         [--dataset-root PATH]
         [--split-ratios TRAIN,VAL,TEST] [--split-seed N]
+        [--session-metadata PATH]... [--strict-structure-evaluation]
         [--report PATH [--overwrite-report]]
 
 Loads a dataset manifest (JSON, see ai.dataset_manifest) and a class
@@ -13,14 +14,25 @@ annotations, summarizes sessions, and plans a leakage-safe train/val/test
 split by whole session -- never by shuffled individual image (see
 ai.dataset_split's module docstring for why).
 
+Repeat --session-metadata once per known session_meta.json
+(ai.session_tracking.SessionMetadata) to enable structure-level
+splitting: sessions sharing a known structure_id are kept in the same
+split, closing the leakage gap plain session-level splitting cannot
+close on its own. Omit it entirely to keep the original session-level-
+only behavior unchanged. Add --strict-structure-evaluation to fail
+instead of warn when a session's structure identity is unknown. Either
+way, the composed dataset readiness status (ai.dataset_readiness) is
+always printed and, with --report, written into the JSON report.
+
 This CLI never trains a model, never downloads anything, and never
 invents a label. Per the project owner's explicit Virgin 7 scope:
 PyTorch/Ultralytics are not installed and are not imported anywhere in
 this module or the ai.* package it uses.
 
-Exit codes: 0 success; 1 the manifest, class list, or split ratios could
-not be loaded/parsed; 2 the report could not be written. argparse itself
-exits 2 on bad arguments.
+Exit codes: 0 success; 1 the manifest, class list, split ratios, or
+session metadata could not be loaded/parsed (including conflicting or,
+under --strict-structure-evaluation, unknown structure identity); 2 the
+report could not be written. argparse itself exits 2 on bad arguments.
 
 Example:
     python backend/cli_validate_dataset.py datasets/manifests/barracks.json \\
@@ -36,9 +48,15 @@ from pathlib import Path
 
 from ai.annotation_validation import validate_annotations
 from ai.dataset_manifest import DatasetManifestError, load_manifest, validate_manifest
+from ai.dataset_readiness import assess_dataset_readiness
 from ai.dataset_report import DatasetReportError, new_dataset_report, write_dataset_report
 from ai.dataset_split import DatasetSplitError, plan_leakage_safe_split
-from ai.session_tracking import summarize_sessions
+from ai.session_tracking import (
+    SessionMetadataError,
+    build_structure_map,
+    load_session_metadata,
+    summarize_sessions,
+)
 
 EXIT_OK = 0
 EXIT_LOAD_ERROR = 1
@@ -84,6 +102,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=0,
         help="Seed for deterministic split shuffling (default: 0).",
     )
+    parser.add_argument(
+        "--session-metadata",
+        metavar="PATH",
+        action="append",
+        default=None,
+        help="Path to a session_meta.json file (ai.session_tracking.SessionMetadata). "
+        "Repeat this flag once per session to supply known structure_id values, "
+        "enabling structure-level (not just session-level) leakage-safe splitting. "
+        "Omit entirely to keep today's session-level-only split behavior unchanged.",
+    )
+    parser.add_argument(
+        "--strict-structure-evaluation",
+        action="store_true",
+        help="Require every session to have a known structure_id (from --session-metadata) "
+        "before planning a split; fail instead of silently treating an unknown structure "
+        "identity as its own independent structure. Has no effect without --session-metadata.",
+    )
     parser.add_argument("--report", metavar="PATH", help="Write a JSON validation report to PATH.")
     parser.add_argument(
         "--overwrite-report", action="store_true", help="Allow --report to overwrite an existing file."
@@ -102,7 +137,7 @@ def _load_class_names(path: str) -> list:
     return names
 
 
-def format_summary(manifest_result, annotation_result, session_summaries, split_plan) -> str:
+def format_summary(manifest_result, annotation_result, session_summaries, split_plan, readiness=None) -> str:
     lines = [
         f"Images in manifest: {manifest_result.image_count}",
         f"Sessions: {', '.join(manifest_result.session_ids) or '(none)'}",
@@ -142,6 +177,13 @@ def format_summary(manifest_result, annotation_result, session_summaries, split_
     for warning in split_plan.warnings:
         lines.append(f"  WARNING: {warning}")
 
+    if readiness is not None:
+        lines.append(f"\nDataset readiness: {readiness.status}")
+        for reason in readiness.blocking_reasons:
+            lines.append(f"  BLOCKING: {reason}")
+        for note in readiness.advisory_notes:
+            lines.append(f"  NOTE: {note}")
+
     return "\n".join(lines)
 
 
@@ -167,16 +209,48 @@ def run(argv=None) -> int:
     annotation_result = validate_annotations(manifest, class_names, dataset_root)
     session_summaries = summarize_sessions(manifest)
 
+    session_metadata = None
+    structure_map = None
+    if args.session_metadata:
+        loaded_metadata = []
+        for path in args.session_metadata:
+            try:
+                loaded_metadata.append(load_session_metadata(path))
+            except SessionMetadataError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return EXIT_LOAD_ERROR
+        try:
+            # Pass every loaded record, duplicates included: build_structure_map
+            # must see every record for a session_id to catch two files
+            # disagreeing about that session's structure_id. Deduplicating by
+            # session_id first (keeping only the last file loaded) would hide
+            # exactly that conflict instead of raising on it.
+            structure_map = build_structure_map(loaded_metadata)
+        except SessionMetadataError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return EXIT_LOAD_ERROR
+        session_metadata = {meta.session_id: meta for meta in loaded_metadata}
+
     try:
         ratios = tuple(float(x) for x in args.split_ratios.split(","))
         if len(ratios) != 3:
             raise DatasetSplitError(f"--split-ratios must have exactly 3 comma-separated values, got {ratios}.")
-        split_plan = plan_leakage_safe_split(manifest_result.session_ids, ratios=ratios, seed=args.split_seed)
+        split_plan = plan_leakage_safe_split(
+            manifest_result.session_ids,
+            ratios=ratios,
+            seed=args.split_seed,
+            structure_map=structure_map,
+            strict_evaluation=args.strict_structure_evaluation,
+        )
     except (ValueError, DatasetSplitError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_LOAD_ERROR
 
-    print(format_summary(manifest_result, annotation_result, session_summaries, split_plan))
+    readiness = assess_dataset_readiness(
+        manifest_result, annotation_result, session_metadata=session_metadata, split_plan=split_plan
+    )
+
+    print(format_summary(manifest_result, annotation_result, session_summaries, split_plan, readiness))
 
     if args.report:
         report = new_dataset_report(args.manifest_path, dataset_root, class_names)
@@ -184,6 +258,7 @@ def run(argv=None) -> int:
         report.annotation_result = annotation_result
         report.session_summaries = list(session_summaries)
         report.split_plan = split_plan
+        report.readiness = readiness
         try:
             written = write_dataset_report(report, args.report, overwrite=args.overwrite_report)
         except DatasetReportError as exc:

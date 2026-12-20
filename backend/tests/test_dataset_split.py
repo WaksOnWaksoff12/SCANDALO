@@ -136,6 +136,22 @@ class TestStructureLevelGrouping(unittest.TestCase):
         with self.assertRaises(DatasetSplitError):
             plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map, strict_evaluation=True)
 
+    def test_ambiguous_empty_string_identity_raises_in_strict_evaluation_mode(self):
+        # An explicit but empty/blank structure_id is just as unresolved as
+        # a session missing from the map entirely -- strict mode must
+        # reject it the same way, not treat "present but empty" as known.
+        sessions = ["s1", "s2"]
+        structure_map = {"s1": "building_A", "s2": ""}
+        with self.assertRaises(DatasetSplitError):
+            plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map, strict_evaluation=True)
+
+    def test_ambiguous_empty_string_identity_warns_in_non_strict_mode(self):
+        sessions = ["s1", "s2"]
+        structure_map = {"s1": "building_A", "s2": ""}
+        plan = plan_leakage_safe_split(sessions, seed=0, structure_map=structure_map)
+        self.assertTrue(any("unknown structure identity" in w for w in plan.warnings))
+        self.assertEqual(plan.session_to_structure["s2"], "s2")
+
     def test_fully_known_structure_map_does_not_raise_in_strict_mode(self):
         sessions = ["s1", "s2", "s3", "s4"]
         structure_map = {"s1": "A", "s2": "A", "s3": "B", "s4": "C"}

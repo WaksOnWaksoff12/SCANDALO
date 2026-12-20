@@ -153,6 +153,171 @@ class TestCliProblemDetection(CliTestBase):
         self.assertEqual(result.returncode, EXIT_LOAD_ERROR)
 
 
+class TestCliReadiness(CliTestBase):
+    def test_readiness_status_appears_in_output(self):
+        self._write_image_and_label("s1", "a")
+        manifest_path = self._write_manifest(
+            [{"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"}]
+        )
+        result = run_cli([manifest_path, "--classes", self.classes_path])
+        self.assertEqual(result.returncode, EXIT_OK, msg=result.stderr)
+        self.assertIn("Dataset readiness:", result.stdout)
+
+    def test_readiness_is_written_into_report(self):
+        self._write_image_and_label("s1", "a")
+        manifest_path = self._write_manifest(
+            [{"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"}]
+        )
+        report_path = self.root / "report.json"
+        result = run_cli([manifest_path, "--classes", self.classes_path, "--report", report_path])
+        self.assertEqual(result.returncode, EXIT_OK, msg=result.stderr)
+        with open(report_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertIn("readiness", data)
+        self.assertIn(data["readiness"]["status"], ("not_ready", "ready_for_annotation", "ready_for_splitting"))
+
+
+class TestCliStructureLevelSplitting(CliTestBase):
+    def _write_session_metadata(self, name: str, session_id: str, structure_id) -> Path:
+        meta_path = self.root / name
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "session_id": session_id,
+                    "source_description": "test fixture",
+                    "structure_id": structure_id,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return meta_path
+
+    def test_session_metadata_groups_sessions_sharing_a_structure(self):
+        self._write_image_and_label("s1", "a")
+        self._write_image_and_label("s2", "a")
+        manifest_path = self._write_manifest(
+            [
+                {"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"},
+                {"image_path": "s2/a.jpg", "session_id": "s2", "label_path": "s2/a.txt"},
+            ]
+        )
+        meta1 = self._write_session_metadata("s1_meta.json", "s1", "building_A")
+        meta2 = self._write_session_metadata("s2_meta.json", "s2", "building_A")
+        result = run_cli(
+            [
+                manifest_path,
+                "--classes",
+                self.classes_path,
+                "--session-metadata",
+                meta1,
+                "--session-metadata",
+                meta2,
+            ]
+        )
+        self.assertEqual(result.returncode, EXIT_OK, msg=result.stderr)
+        # Only 1 distinct structure, covering 2 sessions -> single-structure warning.
+        self.assertIn("1 distinct physical structure", result.stdout)
+
+    def test_strict_structure_evaluation_fails_on_ambiguous_empty_identity(self):
+        self._write_image_and_label("s1", "a")
+        self._write_image_and_label("s2", "a")
+        manifest_path = self._write_manifest(
+            [
+                {"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"},
+                {"image_path": "s2/a.jpg", "session_id": "s2", "label_path": "s2/a.txt"},
+            ]
+        )
+        meta1 = self._write_session_metadata("s1_meta.json", "s1", "building_A")
+        # s2's structure_id is present but blank -- as unresolved as missing.
+        meta2 = self._write_session_metadata("s2_meta.json", "s2", "")
+        result = run_cli(
+            [
+                manifest_path,
+                "--classes",
+                self.classes_path,
+                "--session-metadata",
+                meta1,
+                "--session-metadata",
+                meta2,
+                "--strict-structure-evaluation",
+            ]
+        )
+        self.assertEqual(result.returncode, EXIT_LOAD_ERROR, msg=result.stdout + result.stderr)
+
+    def test_strict_structure_evaluation_fails_on_unknown_identity(self):
+        self._write_image_and_label("s1", "a")
+        self._write_image_and_label("s2", "a")
+        manifest_path = self._write_manifest(
+            [
+                {"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"},
+                {"image_path": "s2/a.jpg", "session_id": "s2", "label_path": "s2/a.txt"},
+            ]
+        )
+        meta1 = self._write_session_metadata("s1_meta.json", "s1", "building_A")
+        # s2 has no --session-metadata entry at all -> unknown identity.
+        result = run_cli(
+            [
+                manifest_path,
+                "--classes",
+                self.classes_path,
+                "--session-metadata",
+                meta1,
+                "--strict-structure-evaluation",
+            ]
+        )
+        self.assertEqual(result.returncode, EXIT_LOAD_ERROR, msg=result.stdout + result.stderr)
+
+    def test_conflicting_structure_metadata_fails_cleanly(self):
+        self._write_image_and_label("s1", "a")
+        manifest_path = self._write_manifest(
+            [{"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"}]
+        )
+        meta_a = self._write_session_metadata("s1_meta_a.json", "s1", "building_A")
+        meta_b = self._write_session_metadata("s1_meta_b.json", "s1", "building_B")
+        result = run_cli(
+            [
+                manifest_path,
+                "--classes",
+                self.classes_path,
+                "--session-metadata",
+                meta_a,
+                "--session-metadata",
+                meta_b,
+            ]
+        )
+        self.assertEqual(result.returncode, EXIT_LOAD_ERROR, msg=result.stdout + result.stderr)
+
+    def test_missing_session_metadata_sessions_noted_in_readiness(self):
+        self._write_image_and_label("s1", "a")
+        self._write_image_and_label("s2", "a")
+        manifest_path = self._write_manifest(
+            [
+                {"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"},
+                {"image_path": "s2/a.jpg", "session_id": "s2", "label_path": "s2/a.txt"},
+            ]
+        )
+        meta1 = self._write_session_metadata("s1_meta.json", "s1", "building_A")
+        result = run_cli(
+            [manifest_path, "--classes", self.classes_path, "--session-metadata", meta1]
+        )
+        self.assertEqual(result.returncode, EXIT_OK, msg=result.stderr)
+        self.assertIn("s2", result.stdout)
+        self.assertIn("NOTE:", result.stdout)
+
+    def test_omitting_session_metadata_keeps_session_level_behavior(self):
+        self._write_image_and_label("s1", "a")
+        self._write_image_and_label("s2", "a")
+        manifest_path = self._write_manifest(
+            [
+                {"image_path": "s1/a.jpg", "session_id": "s1", "label_path": "s1/a.txt"},
+                {"image_path": "s2/a.jpg", "session_id": "s2", "label_path": "s2/a.txt"},
+            ]
+        )
+        result = run_cli([manifest_path, "--classes", self.classes_path])
+        self.assertEqual(result.returncode, EXIT_OK, msg=result.stderr)
+        self.assertNotIn("distinct physical structure", result.stdout)
+
+
 class TestCliSingleSessionWarning(CliTestBase):
     def test_single_session_warning_appears_in_output(self):
         self._write_image_and_label("only_session", "a")
