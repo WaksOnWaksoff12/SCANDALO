@@ -1,8 +1,10 @@
 # SCANDALO — No-DB Sprint: Continuation Handoff
 
-**Read this before resuming. Written at a session handoff point (77%
-context) immediately after Checkpoint 1 was committed and verified, and
-before Checkpoint 2 was started.**
+**Read this before resuming. Originally written at a session handoff
+point (77% context) immediately after Checkpoint 1 was committed and
+verified, before Checkpoint 2 was started. Updated after Checkpoint 2
+(Virgin 8 GPU preparation) was completed, tested, and committed — see
+§4.**
 
 ## 0. Resume instructions (read first)
 
@@ -11,12 +13,14 @@ before Checkpoint 2 was started.**
    `git log --oneline -3`).
 3. Read `CLAUDE.md` and `docs/virgin1_handoff.md` through
    `docs/virgin7_handoff.md` plus this document — do not start Checkpoint
-   2 work without them.
-4. Next task is **Checkpoint 2 (Virgin 8 GPU preparation)** — see §4.
-   **`.venv-ai` already exists but contains only `pip`; no PyTorch
-   install has completed in it.** See §4.1 for exactly what happened and
-   what is still safe to do.
-5. Everything here is on the feature branch, not `main`, and not pushed.
+   3 work without them.
+4. **Checkpoint 2 (Virgin 8 GPU preparation) is DONE** — see §4 for the
+   full verification results and commit hash. **`.venv-ai` now has a
+   real, verified, CUDA-enabled PyTorch install (`torch==2.16.0+cu132`)**;
+   do not recreate it.
+5. Next task is **Checkpoint 3 (Virgin 10 geometry-only Magic Ruler)** —
+   see §5.
+6. Everything here is on the feature branch, not `main`, and not pushed.
    Do not push or merge without the project owner's explicit review.
 
 ## 1. Git state at handoff
@@ -94,7 +98,7 @@ their validation results rather than rebuilding any of them.
 
 1. **Virgin 7 completion** — DONE (§2).
 2. **Virgin 8 preparation** — GPU/AI infrastructure, no real training.
-   Not started; see §4.
+   DONE; see §4.
 3. **Virgin 10 geometry-only Magic Ruler** — frontend/backend
    measurement-workflow improvements, backend-authoritative geometry
    preserved. Not started.
@@ -104,9 +108,9 @@ their validation results rather than rebuilding any of them.
 
 (Virgin 9 is explicitly skipped per the project owner's instruction.)
 
-## 4. Checkpoint 2 — Virgin 8 preparation (NOT STARTED, pending)
+## 4. Checkpoint 2 — Virgin 8 preparation (DONE, committed)
 
-Scope, per the sprint instructions, once resumed:
+Scope, per the sprint instructions:
 
 - Use the isolated `.venv-ai` environment (§4.1) — never the existing
   `.venv` (Open3D/NumPy/Flask), which must stay untouched.
@@ -138,7 +142,7 @@ Scope, per the sprint instructions, once resumed:
   unsafe workaround.
 - Commit tested source and documentation only.
 
-### 4.1 Exactly what already happened with `.venv-ai` — read this first
+### 4.1 History of `.venv-ai` before this checkpoint completed (superseded by §4.2)
 
 - `.venv-ai/` was created this session (`D:\python.exe -m venv .venv-ai`,
   Python 3.12.10, the same interpreter `.venv` uses) and is now listed
@@ -157,10 +161,83 @@ Scope, per the sprint instructions, once resumed:
 - `.venv` (the existing Open3D environment) was independently reconfirmed
   unchanged throughout (`numpy==2.5.5`, `open3d==0.20.0`, `Flask==3.1.3`,
   nothing else) — it was never touched by any of this.
-- **Net effect: Checkpoint 2 has not actually started.** The empty
-  `.venv-ai` directory can be reused as-is in the next session (no need
-  to recreate it) — just re-run the same `pip install` command above, or
-  delete and recreate it first if there is ever doubt about its state.
+- **Net effect at that point: Checkpoint 2 had not actually started.**
+  §4.2 below records what happened when it was resumed and completed.
+
+### 4.2 Checkpoint 2 results (verified this session)
+
+`pip install torch --index-url https://download.pytorch.org/whl/cu132`
+was re-run to completion in `.venv-ai` (the earlier interrupted attempt
+in §4.1 had left nothing installed, so this was a clean install, not a
+resume). Live index check immediately before installing confirmed
+`torch 2.16.0+cu132` is still the current wheel on that index (matching
+`docs/virgin7_pytorch_proposal.md`'s earlier-session finding, now
+reconfirmed rather than assumed stale).
+
+**Verification output, `.venv-ai`, this machine:**
+
+```
+torch.__version__ : 2.16.0+cu132
+torch.version.cuda: 13.2
+torch.cuda.is_available(): True
+torch.cuda.get_device_name(0): NVIDIA GeForce GTX 1660 SUPER
+torch.cuda.get_arch_list(): ['sm_75', 'sm_80', 'sm_86', 'sm_90', 'sm_100', 'sm_120']
+torch.cuda.get_device_capability(0): (7, 5)  -> sm_75 present in arch_list: True
+```
+
+- A real (not mocked) 2x2 CUDA matrix multiply was executed on-device
+  (`torch.matmul` on two `device="cuda"` tensors), its result moved back
+  to CPU with `.to("cpu")`, and checked against the hand-computed
+  expected result — matched exactly.
+- The identical operation was also run with `device="cpu"` from the
+  start, confirming CPU fallback works independently of CUDA.
+- `.venv` (Open3D/NumPy/Flask) reconfirmed unchanged after the install:
+  `numpy==2.5.5`, `open3d==0.20.0`, `Flask==3.1.3`.
+- `.venv-ai/` reconfirmed still matched by `.gitignore` (`git check-ignore
+  -v` against a file inside `.venv-ai/Lib/site-packages/torch`) and
+  `git status` stayed clean throughout — no part of `.venv-ai` is tracked.
+- No compatibility blocker was found; nothing needed to be deferred to
+  Checkpoint 3.
+
+**New source added**, following the existing `backend/ai/` module
+conventions (explicit status constants, dataclasses with `to_dict()`,
+never raise for an expected/absent-dependency condition):
+
+| File | Responsibility |
+|---|---|
+| `requirements-ai.txt` (new) | Documents the exact `.venv-ai`-only install command and the cu132 reasoning. Never installed into `.venv`; not referenced by any `.venv` tooling. |
+| `backend/ai/inference_interface.py` (new) | Imports `torch` defensively (`try`/`except ImportError`, module-level `torch = None` on failure) — the one place in this codebase that imports it at all. `load_model()` returns an explicit `ModelLoadResult.status` of `model_unavailable` (torch not importable here), `weights_missing` (no file at the given path, or no real loader implemented yet — this project has no trained model), `invalid_backend` (loader returned an object with no callable `.run()`), or `loaded`. `run_inference()` propagates a non-`loaded` status verbatim (empty detections, same detail) instead of raising or returning an ambiguous empty list. `MockInferenceBackend` is test-only, always returns `status="synthetic"`, and every `Detection` it produces carries `is_synthetic=True` plus a detail string stating outright that it is not a real inference result. No model architecture, no pretrained weights, and no real detector are implemented — Checkpoint 2 is status-reporting plumbing only, exactly as scoped. |
+| `backend/tests/test_inference_interface.py` (new, 19 tests) | Covers all four load statuses, propagation through `run_inference()` for each non-`loaded` status, the mock backend's synthetic labeling, and `to_dict()` round-trips. Deliberately monkeypatches the module's own `torch` reference (via `setUp`/`tearDown`) rather than relying on the real interpreter's torch presence, so the suite's result is identical whether it runs under `.venv` (torch genuinely absent — confirmed live: `torch_is_available() == False`, `ImportError: No module named 'torch'`) or `.venv-ai` (torch genuinely present — confirmed live: `torch_is_available() == True`, `cuda_is_available() == True` against the real GPU). Both were checked directly, not just inferred from the monkeypatched tests. |
+
+**Test results:**
+
+- Full Python suite (`.venv`, `python -m unittest discover -s backend/tests -t backend -p "test_*.py"`):
+  **709 passed, 25 skipped, 0 failed** (690 baseline + 19 new
+  `test_inference_interface.py` tests; the 25 skips are the same
+  pre-existing real-scan-data skips as every prior checkpoint — unrelated
+  to this change).
+- Frontend (`website/`, unaffected by this backend-only change, re-run
+  to confirm no regression): `42/42` Vitest tests passed; `npm run build`
+  succeeded (same pre-existing >500KB chunk-size advisory as before).
+
+**Known limitations, stated explicitly:**
+
+1. No real detector, model architecture, or pretrained weights exist —
+   `load_model()` can only reach `status="loaded"` in production once a
+   future checkpoint supplies a real `loader`; until then, any real
+   weights path a caller provides will report `weights_missing` with a
+   detail explaining that no loader is implemented yet, not a false
+   "ready" status.
+2. `cuda_is_available()`/GPU-accelerated anything is only exercised
+   where `.venv-ai` is the active interpreter. The project's Flask
+   backend and all existing CLIs run under `.venv` and have no torch
+   import anywhere — this checkpoint does not wire torch into any
+   existing request path, CLI, or server route; that integration is not
+   part of Checkpoint 2's authorized scope.
+3. `MockInferenceBackend` must never be imported outside
+   `backend/tests/` — nothing in this checkpoint enforces that at import
+   time (no `backend/tests`-only guard), so it is a convention documented
+   in the module docstring, not a hard constraint.
 
 ## 5. Checkpoint 3 — Virgin 10 geometry-only Magic Ruler (NOT STARTED)
 
@@ -235,21 +312,22 @@ sprint's explicit instructions):
 - `.venv` (existing, Open3D environment): `open3d==0.20.0`,
   `numpy==2.5.5`, `Flask==3.1.3`. CPU-only Open3D build; do not assume
   CUDA acceleration in it.
-- `.venv-ai` (new, isolated, gitignored): currently bare (`pip` only) —
-  see §4.1.
+- `.venv-ai` (isolated, gitignored): now has a verified, working
+  `torch==2.16.0+cu132` install with real CUDA detection against this
+  GPU — see §4.2. Still contains nothing else (no Ultralytics, no
+  pretrained weights).
 - GPU: NVIDIA GeForce GTX 1660 SUPER, 6144 MiB VRAM, Turing architecture
-  (compute capability sm_75).
+  (compute capability sm_75) — `torch.cuda.get_device_capability(0)`
+  confirms `(7, 5)` and `torch.cuda.get_arch_list()` includes `sm_75`.
 - Driver: 610.47, reporting a maximum supported CUDA runtime of **13.3**
   (`nvidia-smi`'s "CUDA Version" field — a ceiling, not a wheel version
-  to match exactly).
+  to match exactly). `torch.version.cuda` reports `13.2`, confirming the
+  installed wheel is at/under that ceiling as intended.
 - Node.js: 26.15.1 LTS (installed via `winget install OpenJS.NodeJS.LTS`
   earlier this sprint), npm 11.21.3. `website/` frontend: Vite 8.4.4,
   Vitest 5.1.2, three.js 0.187.0.
-- PyTorch target, once Checkpoint 2 resumes: `torch 2.16.0+cu132` (see
-  `docs/virgin7_pytorch_proposal.md` for the full compatibility
-  reasoning) — confirmed available on the `cu132` index for this exact
-  Python/platform combination (`pip index versions torch --index-url
-  https://download.pytorch.org/whl/cu132` → `2.16.0+cu132` latest).
+- PyTorch: `torch 2.16.0+cu132`, installed and verified in `.venv-ai`
+  only (§4.2); `.venv` has no torch import anywhere and is unaffected.
 
 ## 9. Known missing data (unchanged since the last checkpoint)
 

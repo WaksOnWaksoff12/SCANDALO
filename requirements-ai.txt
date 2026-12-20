@@ -1,0 +1,17 @@
+# SCANDALO – optional AI/GPU dependencies (Virgin 8, Checkpoint 2)
+# Python 3.12. Installed ONLY into the isolated .venv-ai environment,
+# never into the project's main .venv (Open3D/NumPy/Flask), per
+# docs/virgin7_pytorch_proposal.md.
+#
+# Install with:
+#   .venv-ai\Scripts\python.exe -m pip install -r requirements-ai.txt \
+#       --index-url https://download.pytorch.org/whl/cu132
+#
+# cu132 is the correct build for this machine's GTX 1660 SUPER (Turing,
+# sm_75) given the driver's reported CUDA ceiling of 13.3 -- cu132 (<=13.3)
+# is safe; cu134/cu135 are not without a driver update first. See
+# docs/scandalo_no_db_sprint_handoff.md section 4 for the full reasoning.
+#
+# Ultralytics/YOLO is intentionally NOT listed here -- not yet authorized.
+
+torch==2.16.0+cu132
