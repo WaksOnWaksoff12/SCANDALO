@@ -5,7 +5,9 @@ point (77% context) immediately after Checkpoint 1 was committed and
 verified, before Checkpoint 2 was started. Updated after Checkpoint 2
 (Virgin 8 GPU preparation) was completed, tested, and committed — see
 §4. Updated again after Checkpoint 3 (Virgin 10 geometry-only Magic
-Ruler) was completed, tested, and committed — see §5.**
+Ruler) was completed, tested, and committed — see §5. Updated again
+after Checkpoint 4 (Virgin 11 dimensional-comparison foundation) was
+completed, tested, and committed — see §6 and `docs/virgin11_handoff.md`.**
 
 ## 0. Resume instructions (read first)
 
@@ -21,8 +23,11 @@ Ruler) was completed, tested, and committed — see §5.**
    do not recreate it.
 5. **Checkpoint 3 (Virgin 10 geometry-only Magic Ruler) is DONE** — see
    §5 for what was built, manually verified, and its commit hash.
-6. Next task is **Checkpoint 4 (Virgin 11 dimensional-comparison
-   foundation)** — see §6.
+6. **Checkpoint 4 (Virgin 11 dimensional-comparison foundation) is
+   DONE** — see §6 and `docs/virgin11_handoff.md` for the full design,
+   test coverage, and commit hash. No further milestone has been
+   started; the project owner's instruction was to stop after
+   Checkpoint 4 and report for review.
 7. Everything here is on the feature branch, not `main`, and not pushed.
    Do not push or merge without the project owner's explicit review.
 
@@ -106,8 +111,8 @@ their validation results rather than rebuilding any of them.
    workflow improvements, backend-authoritative geometry preserved.
    DONE; see §5.
 4. **Virgin 11 dimensional-comparison foundation** — deterministic
-   design-vs-scan comparison module, strict unit/tolerance handling. Not
-   started.
+   design-vs-scan comparison module, strict unit/tolerance handling.
+   DONE; see §6 and `docs/virgin11_handoff.md`.
 
 (Virgin 9 is explicitly skipped per the project owner's instruction.)
 
@@ -384,7 +389,19 @@ section against the real barracks geometry once it exists (see
    cleared on every scan switch by design (§5.2) — there is no
    persistence layer for it, and none was requested.
 
-## 6. Checkpoint 4 — Virgin 11 dimensional-comparison foundation (NOT STARTED)
+## 6. Checkpoint 4 — Virgin 11 dimensional-comparison foundation (DONE, committed)
+
+Full detail in `docs/virgin11_handoff.md`. Summary: a new, separate
+top-level package `backend/comparison/` (units.py, design_dimension.py,
+scan_measurement_association.py, deviation_engine.py, intake.py,
+comparison_report.py) plus `backend/cli_compare_dimensions.py`, with 104
+new tests. The deviation engine (`compare()`) is the only place a
+PASS/FAIL/INDETERMINATE outcome is ever decided, and every one of the
+non-negotiable safeguards below is a named, tested branch in it, not
+just a design intention — see `docs/virgin11_handoff.md` section 4 for
+the exact order those checks run in. Full Python suite after this
+checkpoint: 813 passed, 25 skipped, 0 failed (709 baseline + 104 new).
+Frontend suite/build re-confirmed unaffected (63/63, build OK).
 
 A small, deterministic, well-tested engineering comparison module:
 
