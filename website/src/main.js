@@ -302,6 +302,19 @@ function undoLastMeasurement() {
 }
 
 function clearAllHistory() {
+  // Bug fix (final four-checkpoint review, item 4): a measurement can
+  // still be in flight when the user clicks "Clear" (runMeasurement()'s
+  // own backend request takes real time; the Undo/Clear buttons are not
+  // disabled while it is pending). Without this, that request's success
+  // handler would later run against the now-reset `selection` (both
+  // indices null) and push a bogus history entry with null point
+  // indices, while also silently overwriting the just-cleared
+  // selection-info text with the stale report's distance/provenance --
+  // reusing a measurement the user explicitly cleared. Bumping the token
+  // here uses the exact same race-guard loadScan() and a fresh selection
+  // already rely on, so runMeasurement()'s post-await check discards
+  // that stale response instead of acting on it.
+  measurementRequestToken += 1;
   measurementHistory = clearHistory();
   activeHistoryEntryId = null;
   selection = emptySelection();

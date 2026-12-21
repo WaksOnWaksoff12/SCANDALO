@@ -74,6 +74,19 @@ class ComparisonResult:
     absolute_deviation: Optional[float]
     percentage_deviation: Optional[float]
     tolerance: Optional[Tolerance]
+    # Carried forward verbatim from the two input records (never
+    # recomputed or guessed) so a standalone exported report -- read on
+    # its own, without the original design-dimensions/associations files
+    # open alongside it -- still answers "which drawing, which scan" for
+    # every result, INDETERMINATE ones included. Audit finding, Virgin 11
+    # review: a report that held only the two id strings forced a reader
+    # to cross-reference a separate file by id to recover this; these
+    # fields were added to close that gap without changing the shape of
+    # anything the id strings already pointed to.
+    component_reference: str = ""
+    source_drawing: str = ""
+    scan_id: str = ""
+    source_report_reference: Optional[str] = None
     notes: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -89,6 +102,10 @@ class ComparisonResult:
             "absolute_deviation": self.absolute_deviation,
             "percentage_deviation": self.percentage_deviation,
             "tolerance": self.tolerance.to_dict() if self.tolerance is not None else None,
+            "component_reference": self.component_reference,
+            "source_drawing": self.source_drawing,
+            "scan_id": self.scan_id,
+            "source_report_reference": self.source_report_reference,
             "notes": self.notes,
         }
 
@@ -112,6 +129,10 @@ def _indeterminate(
         absolute_deviation=None,
         percentage_deviation=None,
         tolerance=tolerance,
+        component_reference=design_dimension.component_reference,
+        source_drawing=design_dimension.source_drawing,
+        scan_id=association.scan_id,
+        source_report_reference=association.source_report_reference,
     )
 
 
@@ -222,6 +243,10 @@ def compare(
                 absolute_deviation=absolute_deviation,
                 percentage_deviation=percentage_deviation,
                 tolerance=tolerance,
+                component_reference=design_dimension.component_reference,
+                source_drawing=design_dimension.source_drawing,
+                scan_id=association.scan_id,
+                source_report_reference=association.source_report_reference,
                 notes=notes,
             )
 
@@ -244,5 +269,9 @@ def compare(
         absolute_deviation=absolute_deviation,
         percentage_deviation=percentage_deviation,
         tolerance=tolerance,
+        component_reference=design_dimension.component_reference,
+        source_drawing=design_dimension.source_drawing,
+        scan_id=association.scan_id,
+        source_report_reference=association.source_report_reference,
         notes=notes,
     )

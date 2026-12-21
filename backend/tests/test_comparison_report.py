@@ -57,6 +57,23 @@ class TestBuildReport(unittest.TestCase):
         self.assertIsNone(rows[0]["tolerance_value"])
         self.assertIsNone(rows[0]["tolerance_unit"])
 
+    def test_to_csv_rows_preserve_source_references(self):
+        # Audit finding, final four-checkpoint review item 8: the report
+        # must stay traceable to its drawing/scan on its own, not only
+        # via the design_dimension_id/association_id join keys.
+        report = build_report([_passing_result()])
+        rows = report.to_csv_rows()
+        self.assertEqual(rows[0]["component_reference"], "wall-A")
+        self.assertEqual(rows[0]["source_drawing"], "A-101.pdf")
+        self.assertEqual(rows[0]["scan_id"], "scan-1")
+
+    def test_to_dict_preserves_source_references(self):
+        report = build_report([_passing_result()])
+        payload = report.to_dict()
+        self.assertEqual(payload["results"][0]["component_reference"], "wall-A")
+        self.assertEqual(payload["results"][0]["source_drawing"], "A-101.pdf")
+        self.assertEqual(payload["results"][0]["scan_id"], "scan-1")
+
 
 class TestWriteReport(unittest.TestCase):
     def setUp(self):

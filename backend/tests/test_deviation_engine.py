@@ -201,5 +201,55 @@ class TestComparisonResultToDict(unittest.TestCase):
         self.assertIsNone(payload["tolerance"])
 
 
+class TestComparisonResultTraceability(unittest.TestCase):
+    """Audit finding (final four-checkpoint review, item 8): a
+    ComparisonResult must carry forward the human-readable source
+    references from its two inputs, not just their id strings, so a
+    report file read on its own (without the original design-dimensions/
+    associations files open alongside it) still says which drawing and
+    which scan a result is about -- for every outcome, INDETERMINATE
+    included, since those are exactly the results a reviewer most needs
+    to trace back to their source."""
+
+    def test_pass_result_carries_source_references(self):
+        dimension = _dimension(component_reference="wall-A", source_drawing="A-101.pdf")
+        association = _association(scan_id="scan-42", source_report_reference="reports/r1.json")
+        result = compare(dimension, association, Tolerance(0.05, "m"))
+        self.assertEqual(result.outcome, ComparisonOutcome.PASS)
+        self.assertEqual(result.component_reference, "wall-A")
+        self.assertEqual(result.source_drawing, "A-101.pdf")
+        self.assertEqual(result.scan_id, "scan-42")
+        self.assertEqual(result.source_report_reference, "reports/r1.json")
+
+    def test_indeterminate_result_still_carries_source_references(self):
+        dimension = _dimension(component_reference="wall-B", source_drawing="A-102.pdf")
+        association = _association(human_confirmed=False, scan_id="scan-7")
+        result = compare(dimension, association, Tolerance(0.05, "m"))
+        self.assertEqual(result.outcome, ComparisonOutcome.INDETERMINATE)
+        self.assertEqual(result.component_reference, "wall-B")
+        self.assertEqual(result.source_drawing, "A-102.pdf")
+        self.assertEqual(result.scan_id, "scan-7")
+
+    def test_uncertainty_indeterminate_result_still_carries_source_references(self):
+        dimension = _dimension(value=3.00, component_reference="wall-C", source_drawing="A-103.pdf")
+        association = _association(scan_distance=2.95, measurement_uncertainty=0.02, scan_id="scan-9")
+        result = compare(dimension, association, Tolerance(0.05, "m"))
+        self.assertEqual(result.outcome, ComparisonOutcome.INDETERMINATE)
+        self.assertEqual(result.component_reference, "wall-C")
+        self.assertEqual(result.scan_id, "scan-9")
+
+    def test_to_dict_includes_source_references(self):
+        result = compare(_dimension(), _association(), Tolerance(0.05, "m"))
+        payload = result.to_dict()
+        self.assertIn("component_reference", payload)
+        self.assertIn("source_drawing", payload)
+        self.assertIn("scan_id", payload)
+        self.assertIn("source_report_reference", payload)
+
+    def test_source_report_reference_defaults_to_none(self):
+        result = compare(_dimension(), _association(), Tolerance(0.05, "m"))
+        self.assertIsNone(result.source_report_reference)
+
+
 if __name__ == "__main__":
     unittest.main()

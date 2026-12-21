@@ -30,6 +30,10 @@ CSV_FIELDNAMES = [
     "percentage_deviation",
     "tolerance_value",
     "tolerance_unit",
+    "component_reference",
+    "source_drawing",
+    "scan_id",
+    "source_report_reference",
     "notes",
 ]
 
