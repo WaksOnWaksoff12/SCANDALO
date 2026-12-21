@@ -24,6 +24,12 @@ scans/original/*
 scans/processed/*
 !scans/processed/.gitkeep
 
+# RTAB-Map / other raw databases must never enter Git, wherever they land
+# (defensive net; the original file itself must stay outside this repo entirely)
+*.db
+*.db-wal
+*.db-shm
+
 # YOLO dataset content (private source images/annotations/manifests/splits,
 # per Virgin 7 decision 8: keep all source datasets and original scans
 # outside Git) — keep placeholders only

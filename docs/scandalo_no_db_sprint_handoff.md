@@ -7,7 +7,11 @@ verified, before Checkpoint 2 was started. Updated after Checkpoint 2
 §4. Updated again after Checkpoint 3 (Virgin 10 geometry-only Magic
 Ruler) was completed, tested, and committed — see §5. Updated again
 after Checkpoint 4 (Virgin 11 dimensional-comparison foundation) was
-completed, tested, and committed — see §6 and `docs/virgin11_handoff.md`.**
+completed, tested, and committed — see §6 and `docs/virgin11_handoff.md`.
+Updated again after the final four-checkpoint integration review (two
+genuine defects found, fixed, and committed) — see §6b. Updated again
+after a real RTAB-Map `.db` was recovered — it has NOT yet been
+inspected or integrated; see §11 before touching it.**
 
 ## 0. Resume instructions (read first)
 
@@ -25,10 +29,21 @@ completed, tested, and committed — see §6 and `docs/virgin11_handoff.md`.**
    §5 for what was built, manually verified, and its commit hash.
 6. **Checkpoint 4 (Virgin 11 dimensional-comparison foundation) is
    DONE** — see §6 and `docs/virgin11_handoff.md` for the full design,
-   test coverage, and commit hash. No further milestone has been
-   started; the project owner's instruction was to stop after
-   Checkpoint 4 and report for review.
-7. Everything here is on the feature branch, not `main`, and not pushed.
+   test coverage, and commit hash.
+7. **A final four-checkpoint integration review was performed and is
+   DONE** — see §6b. Two genuine defects were found, each reproduced,
+   fixed, tested, and committed separately.
+8. **A real RTAB-Map `.db` has been recovered** (NOT the Checkpoint 1-4
+   feature branch itself — this is new project data, not code). It has
+   been read-only inspected at a metadata level only; it has NOT been
+   decoded, validated, or integrated into the backend in any way. See
+   §11 for exactly what is known, what is still unverified, and the
+   proposed next-session inspection/extraction plan. **Do not assume
+   this database corresponds to any specific physical structure until
+   its identity is verified.** No further milestone (Virgin 9, Virgin
+   12, or otherwise) has been started; the project owner's instruction
+   was to stop after recording this handoff and report for review.
+9. Everything here is on the feature branch, not `main`, and not pushed.
    Do not push or merge without the project owner's explicit review.
 
 ## 1. Git state at handoff
@@ -429,6 +444,44 @@ sprint's explicit instructions):
 - Use small synthetic fixtures for tests only; does not require the
   original `.db`; no speculative AI plan-reading.
 
+## 6b. Final four-checkpoint integration review (DONE, committed)
+
+Performed after Checkpoint 4, before any push/merge, per the project
+owner's explicit 12-point review instruction. Covered: the exact commit
+list; the full branch diff against `main` (confirmed scoped to exactly
+the four approved checkpoints); that the Virgin 10 ruler has no second
+geometric measurement engine (every distance shown traces back to the
+real backend `measureScan()` response); that Virgin 6 overlays and the
+manual ruler remain independent; that Virgin 11's association schema
+can be connected to the real Virgin 4 measurement-report schema without
+inventing provenance; INDETERMINATE coverage for unknown scale/units/
+association/tolerance/zero-value/boundary cases; cross-project/scan
+isolation; `.gitignore` coverage; absence of hardcoded building/scan
+assumptions; full regression; and the branch's exact relationship to
+`main`/`origin/main` (6 commits ahead, never pushed).
+
+Two genuine defects were found, each reproduced live before fixing and
+reverified after, then fixed with focused tests and committed separately
+(`fff1954`, on top of `ff225d4`):
+
+1. `website/src/main.js`'s `clearAllHistory()` did not invalidate
+   in-flight measurement requests the way `loadScan()` already did.
+   Clicking "Clear" while a measurement was still awaiting the backend
+   let that stale response later overwrite the just-cleared selection
+   text and push a corrupted `A(null) <-> B(null)` entry back into the
+   emptied history. Fixed with the same token-bump pattern already used
+   elsewhere in the file.
+2. `backend/comparison/deviation_engine.py`'s `ComparisonResult` only
+   carried opaque `design_dimension_id`/`association_id` join keys, so
+   an exported JSON/CSV report read on its own could not say which
+   drawing or scan a result was about. Added `component_reference`,
+   `source_drawing`, `scan_id`, `source_report_reference`, carried
+   forward verbatim (never recomputed or guessed) at every return site.
+
+Full Python suite after the fix: 820 passed, 25 skipped, 0 failed (813
+baseline + 7 new). Frontend: 63/63 passed, build OK. No architectural
+rewrite was introduced; no new milestone was started.
+
 ## 7. Required scientific safeguards (apply across all remaining checkpoints)
 
 - Never fabricate real scans, RGB images, annotations, camera poses, or
@@ -470,8 +523,17 @@ sprint's explicit instructions):
 - PyTorch: `torch 2.16.0+cu132`, installed and verified in `.venv-ai`
   only (§4.2); `.venv` has no torch import anywhere and is unaffected.
 
-## 9. Known missing data (unchanged since the last checkpoint)
+## 9. Known missing data (status changed — see §11)
 
+- **Update:** a real RTAB-Map `.db` has since been recovered by the
+  project owner (raw RGB/depth/calibration/pose/graph-link records
+  present). It is **not** in this repository and has **not** yet been
+  decoded, validated, or integrated — see §11 for the full status. The
+  bullets below describe the state as of Checkpoints 1-4 and remain
+  accurate for everything *other* than the recovered `.db` itself: no
+  real scan data has been added to this repository, and nothing below
+  has been superseded except the fact that a `.db` now exists somewhere
+  on the project owner's machine.
 - No RTAB-Map `.db`, no raw RGB frames, no camera poses/intrinsics exist
   anywhere in this repository or on this machine. The original iPhone
   is temporarily unavailable; recovery is deferred and is the project
@@ -490,15 +552,144 @@ sprint's explicit instructions):
 
 ## 10. Resuming in a fresh session — exact steps
 
+*(Written before Checkpoint 2 started; step 5 below is historical.
+Checkpoints 1-4 and the integration review are now all DONE — for the
+actual next step, read §11, not step 5.)*
+
 1. `cd D:\SCANDALO`
 2. `git status` — expect clean, on `feature/scandalo-no-db-foundations`.
 3. `git log --oneline -3` — expect this handoff's commit at HEAD (see
    the resume summary below for its exact hash once committed).
 4. Read this file in full, plus `docs/virgin7_pytorch_proposal.md`.
-5. Proceed with Checkpoint 2 (§4), starting from `.venv-ai` already
-   existing (confirm with `.venv-ai\Scripts\python.exe -m pip list` —
-   expect only `pip`) rather than recreating it.
+5. ~~Proceed with Checkpoint 2 (§4)~~ — superseded; see §11 for the
+   actual current next step (database inspection), not a new checkpoint.
 6. Keep committing in small, scoped, tested steps on the same feature
    branch, exactly as Checkpoint 1 did.
 7. Do not push or merge to `main` without the project owner's explicit
    review and approval, at every step.
+
+## 11. RTAB-Map database recovered — pending inspection (next session)
+
+**Status: a real RTAB-Map `.db` exists. It has had a read-only metadata
+inspection only. Nothing has been decoded, validated, calibrated, or
+integrated. No code in this repository reads it yet.**
+
+### 11.1 What is confirmed so far (metadata-level only)
+
+An initial read-only inspection of the recovered database reported:
+
+- Valid SQLite database; integrity check OK.
+- RTAB-Map database schema version `0.24.2`.
+- 464 JPEG RGB frames.
+- 464 PNG depth frames.
+- 464 nonempty camera-calibration records.
+- 464 nonempty pose records.
+- 1,445 graph-link records.
+
+This confirms the file is a structurally valid, non-empty RTAB-Map
+database with the row counts a real scan session should have. **It does
+not confirm anything about what was scanned, how accurate the poses
+are, or what physical units or axes the coordinates use.**
+
+### 11.2 Explicitly NOT yet done — do not assume otherwise
+
+- **Not decoded or validated:** the raw RGB frames, depth frames,
+  calibration records, and pose records have not been individually
+  decoded, visually inspected, or cross-checked for consistency (e.g.
+  whether poses are monotonic/plausible, whether depth and RGB frames
+  are correctly paired, whether calibration intrinsics are sane).
+- **Camera registration: unverified.** Whether RGB and depth frames are
+  correctly spatially registered to each other has not been checked.
+- **Depth scale: unverified.** The depth encoding's real-world scale
+  factor (e.g. millimetres vs. another unit, and whether it is
+  consistent across all 464 frames) has not been confirmed.
+- **Coordinate-system interpretation: unverified.** Axis convention,
+  handedness, and whether the pose graph's origin/orientation means
+  anything physically meaningful has not been established.
+- **Scan identity: NOT VERIFIED.** Per the project owner's explicit
+  instruction, **do not assume this database corresponds to any
+  specific named physical structure** (including any specific barracks
+  building) until that identity is independently confirmed. Nothing
+  about the `.db`'s internal content — filenames, timestamps, or
+  metadata — should be treated as confirming which real-world structure
+  was scanned.
+- No backend code has been pointed at this file. No frames have been
+  extracted. No AI model has touched it. Virgin 9 (structural
+  recognition / YOLO training) has **not** been started.
+
+### 11.3 Where the original file lives
+
+The original database is on the project owner's machine, referred to in
+this handoff only as "the recovered `.db`" (its exact local filename
+and path are the project owner's own, not repeated here). It is
+intended to be moved onto the GTX desktop (this project's primary
+development machine) before any local analysis happens here — **that
+transfer is the project owner's own action, not something this session
+performed**. Per CLAUDE.md §8 ("never modify original scan data") and
+this instruction's own item 7:
+
+- The original `.db` file must be preserved byte-for-byte unchanged.
+- It must stay **outside this Git repository** — never copied into
+  `D:\SCANDALO`, never added or committed, regardless of where it
+  physically sits on disk. All analysis must work from a **copy**, and
+  even the copy should never be committed (it falls under the
+  `scans/original/*` / `scans/processed/*` `.gitignore` rules already
+  in place — see §9 — which already exclude any such file by pattern).
+- No frame extracted from it (RGB images in particular — these may
+  contain real, personal photographic content of a physical space) may
+  ever be uploaded to an external service. Any inspection/extraction
+  work must run entirely locally, using only the already-installed,
+  offline-capable toolchain (`sqlite3`/Python's `sqlite3` module,
+  Pillow/Open3D for decoding — no network calls).
+
+### 11.4 Proposed read-only inspection & safe frame-extraction plan (for the next session — not yet executed)
+
+This is a **proposal only**, to be reviewed and approved before any of
+it runs. It deliberately stays read-only and local at every step:
+
+1. **Work only from a copy.** Before anything else, copy the recovered
+   `.db` to a location *outside* `D:\SCANDALO` (e.g. a scratch/working
+   folder on the GTX desktop, never inside the repo), and treat that
+   copy — never the original — as the thing every later step touches.
+   Open every connection to it in SQLite read-only mode
+   (`sqlite3.connect(f"file:{path}?mode=ro", uri=True)`), so even a bug
+   in a later step cannot write back into it.
+2. **Schema-level inspection first, no row data yet.** List tables and
+   their row counts (already done once, per §11.1) and compare against
+   RTAB-Map's known `0.24.2` schema documentation, to confirm which
+   tables hold RGB blobs, depth blobs, calibration, poses, and links,
+   and to check for any `NULL`/malformed rows before decoding anything.
+3. **Decode a small sample, not the whole database.** Extract a
+   handful (e.g. 3-5) of RGB and depth frames plus their paired
+   calibration/pose rows to local temporary files, decode them with
+   Pillow/OpenCV equivalents already available, and manually inspect:
+   do RGB and depth appear spatially aligned; is the depth map's value
+   range consistent with a plausible depth-scale factor; are poses
+   changing smoothly frame-to-frame (consistent with a walked scan
+   path, not noise).
+4. **Only after the sample looks sane, consider a fuller extraction** —
+   still local, still from the copy, still never uploaded anywhere —
+   producing an intermediate point cloud/frame set for Open3D to load,
+   the same way existing Virgin 1-6 code already loads `.ply` point
+   clouds.
+5. **Write a findings report, not a conclusion.** Document exactly what
+   was checked and what remains unverified (depth scale, coordinate
+   convention, scan identity) — this review phase is about inspection,
+   not about deciding this data is production-ready.
+6. **Explicitly out of scope for this plan:** no YOLO/Virgin 9 training,
+   no structural-component recognition, no automatic unit assumptions,
+   no claim of calibrated measurement accuracy, no push/merge, and no
+   upload of any extracted frame to any external service.
+
+### 11.5 What this session actually did
+
+- Recorded this discovery and its current, honest verification status
+  in this handoff document.
+- Did **not** open, copy, move, or otherwise touch the original `.db`
+  file in any way.
+- Did **not** start Virgin 9, Virgin 12, or any new checkpoint.
+- Did **not** push or merge the feature branch.
+- Confirmed the pending review-fix work (§6b) was already fully
+  committed and the tree was already clean before this update — there
+  was no separate "pending stabilization checkpoint" left outstanding
+  to finish.
