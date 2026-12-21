@@ -152,9 +152,24 @@ class TestObservePixelFailureStatuses(unittest.TestCase):
         self.assertEqual(observation.status, ObservationStatus.VALID)
 
     def test_no_max_depth_means_no_filtering(self):
+        # With no max_depth_mm configured, an implausibly large but
+        # structurally valid depth reading is not just "not rejected" --
+        # it produces a real, correctly computed 3D point at that depth,
+        # not a silently truncated or substituted value.
         frame = _fully_usable_frame()
         observation = observe_pixel(frame, 1.0, 1.0, 16000.0)
         self.assertEqual(observation.status, ObservationStatus.VALID)
+        self.assertIsNotNone(observation.point_xyz)
+        self.assertAlmostEqual(observation.point_xyz[2], 16.0, places=6)
+
+    def test_valid_distance_far_above_4000mm_without_threshold(self):
+        # Mirrors the real audit finding directly: node 437's worst-case
+        # pixel had depth=16078mm. With no max_depth_mm set, this must
+        # remain VALID and produce a real point, not be silently dropped.
+        frame = _fully_usable_frame()
+        observation = observe_pixel(frame, 50.0, 60.0, 16078.0)
+        self.assertEqual(observation.status, ObservationStatus.VALID)
+        self.assertAlmostEqual(observation.point_xyz[2], 16.078, places=6)
 
     def test_pixel_outside_depth_image_is_invalid_pixel(self):
         frame = _fully_usable_frame()  # depth is 192x256
@@ -190,6 +205,68 @@ class TestPixelObservationToDict(unittest.TestCase):
     def test_rejects_non_observation(self):
         with self.assertRaises(TypeError):
             pixel_observation_to_dict("not an observation")
+
+
+class TestMultiScanReusability(unittest.TestCase):
+    """Proves RegisteredFrame/observe_pixel are generic across distinct
+    structures and construction stages, not tied to any one scan's
+    shape. Uses two deliberately differently-shaped synthetic scans
+    (different resolutions, intrinsics, and pose) -- never a real
+    scan's name -- rather than two variations of the same fixture."""
+
+    def test_two_independent_scans_each_observe_correctly(self):
+        scan_one = build_registered_frame(
+            frame_id=10, timestamp=1.0, source_session_id="synthetic_scan_one",
+            scan_id="structure_one",
+            rgb_width=640, rgb_height=480, depth_width=320, depth_height=240,
+            rgb_fx=500.0, rgb_fy=500.0, rgb_cx=320.0, rgb_cy=240.0,
+            calibration_status=CalibrationStatus.VERIFIED_OFFICIAL_EXPORT,
+            camera_world_pose=IDENTITY_POSE,
+        )
+        scan_two = build_registered_frame(
+            frame_id=99, timestamp=2.0, source_session_id="synthetic_scan_two",
+            scan_id="structure_two",
+            rgb_width=1280, rgb_height=720, depth_width=256, depth_height=144,
+            rgb_fx=900.0, rgb_fy=900.0, rgb_cx=640.0, rgb_cy=360.0,
+            calibration_status=CalibrationStatus.VERIFIED_OFFICIAL_EXPORT,
+            camera_world_pose=np.eye(4),
+        )
+
+        obs_one = observe_pixel(scan_one, 40.0, 30.0, 2000.0)
+        obs_two = observe_pixel(scan_two, 32.0, 18.0, 3000.0)
+
+        self.assertEqual(obs_one.status, ObservationStatus.VALID)
+        self.assertEqual(obs_two.status, ObservationStatus.VALID)
+        self.assertEqual(obs_one.provenance["scan_id"], "structure_one")
+        self.assertEqual(obs_two.provenance["scan_id"], "structure_two")
+        # Different intrinsics/resolutions must genuinely produce
+        # different geometry, not a value baked in for one specific scan.
+        self.assertNotAlmostEqual(obs_one.point_xyz[0], obs_two.point_xyz[0], places=3)
+
+    def test_project_mismatch_between_two_scans_fails_safely(self):
+        from observations.registered_frame import require_consistent_scan, RegisteredFrameError
+
+        scan_one = build_registered_frame(
+            frame_id=1, timestamp=1.0, source_session_id="synthetic_scan_one", scan_id="structure_one",
+        )
+        scan_two = build_registered_frame(
+            frame_id=1, timestamp=1.0, source_session_id="synthetic_scan_two", scan_id="structure_two",
+        )
+        with self.assertRaises(RegisteredFrameError):
+            require_consistent_scan([scan_one, scan_two])
+
+    def test_frame_mismatch_fails_safely_not_silently(self):
+        scan = build_registered_frame(
+            frame_id=5, timestamp=1.0, source_session_id="synthetic_scan_one",
+            rgb_width=640, rgb_height=480, rgb_fx=500.0, rgb_fy=500.0, rgb_cx=320.0, rgb_cy=240.0,
+            calibration_status=CalibrationStatus.VERIFIED_OFFICIAL_EXPORT,
+            camera_world_pose=IDENTITY_POSE,
+        )
+        # A frame-id mismatch must return an explicit failure status, never
+        # a point computed against the wrong frame.
+        observation = observe_pixel(scan, 1.0, 1.0, 1000.0, expected_frame_id=6)
+        self.assertEqual(observation.status, ObservationStatus.UNMATCHED_FRAME)
+        self.assertIsNone(observation.point_xyz)
 
 
 if __name__ == "__main__":
