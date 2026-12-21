@@ -4,11 +4,17 @@ All fixtures here are synthetic numbers chosen to make the expected
 result easy to verify by hand; none of this reads real scan data.
 """
 import math
+import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 
-from backend.experiments.pixel_to_3d_validation import (
+# backend/tests/ -> add backend/ to sys.path so `experiments` is importable
+# without needing the project installed as a package.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from experiments.pixel_to_3d_validation import (  # noqa: E402
     camera_pixel_to_world_point,
     project_depth_pixel_to_camera_frame,
     pose_to_transform_matrix,
